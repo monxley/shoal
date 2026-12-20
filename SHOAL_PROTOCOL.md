@@ -336,6 +336,7 @@ conversation's disappearing-message lifetime (0 = never). The kinds in use:
 | 7 | Reaction | `target_id(8) ‖ emoji`; an empty emoji clears it |
 | 8 | Attachment meta | kind, size, chunk count, duration, name, MIME |
 | 9 | Attachment chunk | `att_id(8) ‖ index(4) ‖ data` |
+| 10 | Quote | `flags(1) ‖ reply_to(8) ‖ reply_kind(1) ‖ preview`; the frame id is the message being annotated. Bit 0 = forwarded, bit 1 = reply |
 
 A text or attachment message is shown and, on receipt, the recipient
 auto-replies with a `Delivered` receipt over the same session; opening the chat
@@ -347,9 +348,11 @@ relay and mixnet see only sealed envelopes — read state, edits, reactions and
 attachment metadata leak nothing to the network, only to the two endpoints.
 The sender's UI shows `✓` sent · `✓✓` delivered · bright `✓✓` read.
 
-Reply / quote is the next framing addition: a target id on the text (and
-attachment) frame, so a reply can point at the message it answers without
-leaving the ratchet.
+A reply or a forward is still sent as an ordinary text or attachment frame, so
+a peer that does not yet know kind 10 still receives the message. The sender
+then emits a `Quote` frame whose id matches that message. The quote carries
+the target id and a short preview, so the reply stays readable if the original
+is later deleted. Both frames ride inside the Double Ratchet.
 
 ### 4.4 Group messaging (later)
 
@@ -568,7 +571,7 @@ blind server; everything else is self-contained zero-dependency Rust.
   attachments, reactions, disappearing messages, per-chat lock, and the
   device-hardening layer in §1.4.
 - **Remaining hardening.** ⏳ SPQR KEM-chunking to shrink the ratchet header
-  (§4.2), reply / quote framing (§4.3), groups (§4.4), anti-Sybil toll (§2.4),
+  (§4.2), groups (§4.4), anti-Sybil toll (§2.4),
   a multi-node seed set, and an external security audit (blocker for any
   "secure" claim — same stance as Ciphra).
 

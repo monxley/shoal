@@ -133,7 +133,7 @@ shoal-net     : 22 ok   # Sphinx (LIONESS payload) + Loopix Poisson mixing & cov
 shoal-relay   :  3 ok   # a full conversation over a live in-process Ciphra blind server
 shoal-mix     : 13 ok   # networked mix nodes, gossiped directory, MixnetStore, SURB receive
 shoal-client  : 10 ok   # one-identity messenger: conversations, multi-peer, MITM rejection
-shoal-api     : 34 ok   # UI engine, attachments, reactions, per-chat lock, mixnet end-to-end
+shoal-api     : 38 ok   # UI engine, replies, forwards, attachments, reactions, mixnet
 ```
 
 The **Flutter app** (`app/`) is the interface on top of `shoal-api`; see
@@ -282,6 +282,7 @@ dependency) for the live blind-server client — still nothing from crates.io.
 | — | Auto-lock (inactivity / on background) + wipe after N failed unlock attempts; block a contact | ✅ implemented |
 | — | Images, voice notes, file attachments, reactions | ✅ implemented |
 | — | Edit / delete a single message; per-chat password; local search | ✅ implemented |
+| — | Reply / quote, forward, multi-select and copy | ✅ implemented |
 | — | Root / emulator warning; anonymity levels (hops + cover cadence) | ✅ implemented |
 | — | Own F-Droid repository, signed with the same key as the GitHub APKs | ✅ implemented |
 

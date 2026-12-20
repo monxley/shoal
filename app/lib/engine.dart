@@ -1312,6 +1312,52 @@ class ShoalEngineController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Send [text] as a reply to [replyTo] in the same conversation.
+  Future<void> sendReply({
+    required String shoalId,
+    required String text,
+    required BigInt replyTo,
+  }) async {
+    await _requireEngine.sendReply(
+      shoalId: shoalId,
+      text: text,
+      replyTo: replyTo,
+    );
+    _persist();
+    notifyListeners();
+  }
+
+  /// Forward one message into another conversation. Attachment bytes are read
+  /// back from local storage when the message is not text. Returns the new id.
+  Future<BigInt> forwardMessage({
+    required String fromShoalId,
+    required ChatMessage message,
+    required String toShoalId,
+  }) async {
+    final engine = _requireEngine;
+    Uint8List bytes = Uint8List(0);
+    if (message.hasAttachment) {
+      final plain = await attachmentBytes(message);
+      if (plain == null) {
+        throw StateError('That attachment is no longer on this device');
+      }
+      bytes = plain;
+    }
+    final id = await engine.forwardMessage(
+      fromShoalId: fromShoalId,
+      id: message.id,
+      toShoalId: toShoalId,
+      attachment: bytes,
+    );
+    if (message.hasAttachment) {
+      await _persistAttachment(engine, id, toShoalId);
+      await _pumpUpload(engine, id);
+    }
+    _persist();
+    notifyListeners();
+    return id;
+  }
+
   /// Retry a message whose earlier send failed (shown with a failed marker).
   Future<void> resend({required String shoalId, required BigInt id}) async {
     await _engine?.resend(shoalId: shoalId, id: id);
@@ -1357,17 +1403,28 @@ class ShoalEngineController extends ChangeNotifier {
     required String mime,
     required Uint8List bytes,
     int durationMs = 0,
+    BigInt? replyTo,
   }) async {
     final engine = _engine;
     if (engine == null) return;
-    final id = await engine.sendAttachment(
-      shoalId: shoalId,
-      kind: kind,
-      fileName: fileName,
-      mime: mime,
-      durationMs: durationMs,
-      bytes: bytes,
-    );
+    final id = replyTo == null || replyTo == BigInt.zero
+        ? await engine.sendAttachment(
+            shoalId: shoalId,
+            kind: kind,
+            fileName: fileName,
+            mime: mime,
+            durationMs: durationMs,
+            bytes: bytes,
+          )
+        : await engine.sendAttachmentReply(
+            shoalId: shoalId,
+            kind: kind,
+            fileName: fileName,
+            mime: mime,
+            durationMs: durationMs,
+            bytes: bytes,
+            replyTo: replyTo,
+          );
     // Store the bytes first, so the attachment survives even if the upload is
     // interrupted — it can then be retried from storage.
     await _persistAttachment(engine, id, shoalId);

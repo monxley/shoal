@@ -125,6 +125,24 @@ extension MessageAttachment on ChatMessage {
         MsgKind.file => fileName.isEmpty ? 'File' : fileName,
         _ => text,
       };
+
+  /// Text copied to the clipboard for this message.
+  String get copyText => text.isNotEmpty ? text : attachmentLabel;
+}
+
+/// Label for a quoted message, using the stored preview when the original
+/// is gone.
+String quoteLabel({
+  required int kind,
+  required String preview,
+}) {
+  if (preview.isNotEmpty) return preview;
+  return switch (kind) {
+    MsgKind.voice => 'Voice message',
+    MsgKind.image => 'Photo',
+    MsgKind.file => 'File',
+    _ => 'Original message',
+  };
 }
 
 /// A human-readable file size ("1.4 MB").
