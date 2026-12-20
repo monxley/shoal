@@ -113,7 +113,11 @@ jobs:
 
       - name: Analyze (compiles the Dart + generated bindings)
         working-directory: app
-        run: flutter analyze
+        # Flutter 3.50 reports the still-required `package:flutter/material.dart`
+        # import as an info, and `flutter analyze` exits 1 on infos. Warnings and
+        # errors still fail the job; infos do not, until the Material migration
+        # lands.
+        run: flutter analyze --no-fatal-infos
       # 16 KB page alignment. Android 15 introduced 16 KB memory pages, and a
       # device running in that mode cannot load a native library linked for 4 KB
       # -- which is the NDK's default and therefore what this engine was built
