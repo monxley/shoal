@@ -24,7 +24,7 @@ reuses Ciphra's blind, replicated server as a store-and-forward relay.
 
 ## Install
 
-**[v1.0.0](https://github.com/monxley/shoal/releases/latest)** — Android, signed,
+**[v1.1.0](https://github.com/monxley/shoal/releases/latest)** — Android, signed,
 sideloaded. Not on Google Play. Website: **[English](https://monxley.github.io/shoal/)**
 · **[Русский](https://monxley.github.io/shoal/ru/)**
 
@@ -65,12 +65,18 @@ the page it came from claims. Android will refuse to install it over a genuine
 one anyway — that refusal is the protection working, not a bug.
 
 > [!IMPORTANT]
+> **Upgrading from v1.0.0?** That build was published as `io.github.monxley.aegis`.
+> The rename to Shoal changed the package id to `io.github.monxley.shoal`, and
+> Android treats a different package id as a different app: v1.1.0 installs
+> alongside v1.0.0 and starts empty. **Back up your 24-word recovery phrase
+> first** — Settings → Recovery phrase — restore it in the new app, check that
+> your share code matches, and only then uninstall the old one. History stays
+> in the old app. The phrase restores the identity, so people can still reach
+> you at the same code.
+>
 > **Upgrading from v0.1–v0.3?** Those builds were signed with a different
-> (development) key, so Android cannot install v1.0.0 over them.
-> **Back up your 24-word recovery phrase first** — Settings → Recovery phrase —
-> then uninstall the old version and install this one. Without the phrase the
-> identity is gone; nobody can reset it for you. This is a one-time break: every
-> release from v1.0.0 on installs over its predecessor.
+> (development) key. Back up the recovery phrase, uninstall, then install the
+> current release. Every release from v1.1.0 on installs over its predecessor.
 
 > [!WARNING]
 > **Alpha software, with no external security audit.** The protocol and its
@@ -88,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/monxley/shoal/main/deploy/build-apk
 
 ## Status
 
-**v1.0.0 is released** — a signed Android build, published on GitHub Releases and
+**v1.1.0 is released** — a signed Android build, published on GitHub Releases and
 through the project's own F-Droid repository, with an emulator install-and-launch
 check standing between every build and a release.
 
@@ -101,8 +107,8 @@ envelopes, **Sphinx onion routing** with a non-malleable **LIONESS** payload, an
 and it runs over a **live Ciphra blind server** (`shoal-relay`). `shoal-api`
 wraps it into a UI-facing engine (identity, contacts, chat history), and a
 **Flutter app** (`app/`) drives that engine over `flutter_rust_bridge` —
-Android-first, Linux next. The protocol is specified first, so the code is an
-implementation of a *reviewed spec*.
+Android-first, with an iOS alpha and a Linux run path. The protocol is specified
+first, so the code is an implementation of a *reviewed spec*.
 
 - 📄 **[SHOAL_PROTOCOL.md](SHOAL_PROTOCOL.md)** — the full protocol design:
   identity & stealth addressing, PQXDH handshake, post-quantum Double Ratchet,
@@ -119,15 +125,15 @@ implementation of a *reviewed spec*.
 
 ```console
 $ cargo test --all
-shoal-crypto  : 36 ok   # RFC 7748/8439/5869/4231, FIPS 180-4/202/203/204, ML-KEM + ML-DSA
-shoal-identity: 19 ok   # stealth addressing, identity signing, Shoal ID key binding
-shoal-session : 24 ok   # PQXDH, Double Ratchet, PQ ratchet, signed bundles, e2e authenticity
+shoal-crypto  : 42 ok   # RFC 7748/8439/5869/4231, FIPS 180-4/202/203/204, ML-KEM + ML-DSA
+shoal-identity: 18 ok   # stealth addressing, identity signing, Shoal ID key binding
+shoal-session : 23 ok   # PQXDH, Double Ratchet, PQ ratchet, signed bundles, e2e authenticity
 shoal-mailbox : 10 ok   # sealed-sender envelopes, blind relay, full-stack message delivery
-shoal-net     : 23 ok   # Sphinx (LIONESS payload) + Loopix Poisson mixing & cover traffic
-shoal-relay   :  2 ok   # a full conversation over a live in-process Ciphra blind server
-shoal-mix     :  8 ok   # networked mix nodes, gossiped directory, MixnetStore, SURB receive
-shoal-client  : 11 ok   # one-identity messenger: conversations, multi-peer, MITM rejection
-shoal-api     :  9 ok   # UI engine + mixnet end-to-end + sent/delivered/read receipts
+shoal-net     : 22 ok   # Sphinx (LIONESS payload) + Loopix Poisson mixing & cover traffic
+shoal-relay   :  3 ok   # a full conversation over a live in-process Ciphra blind server
+shoal-mix     : 13 ok   # networked mix nodes, gossiped directory, MixnetStore, SURB receive
+shoal-client  : 10 ok   # one-identity messenger: conversations, multi-peer, MITM rejection
+shoal-api     : 34 ok   # UI engine, attachments, reactions, per-chat lock, mixnet end-to-end
 ```
 
 The **Flutter app** (`app/`) is the interface on top of `shoal-api`; see
@@ -206,7 +212,7 @@ Shoal/
     └── shoal-api/           # UI-facing engine (ShoalApp): identity, contacts, chat, poll
         └── src/             #   lib.rs (ShoalApp) · wire.rs (prekey-bundle byte format)
 
-app/                         # Flutter interface (Android-first, Linux next)
+app/                         # Flutter interface (Android-first, iOS alpha, Linux run path)
 ├── rust/                    #   flutter_rust_bridge crate wrapping shoal-api
 └── lib/                     #   Dart UI: theme, engine wrapper, screens
 ```
@@ -274,6 +280,10 @@ dependency) for the live blind-server client — still nothing from crates.io.
 | — | Notes password: optional second layer (PBKDF2 ~314k), needs seed **and** password; panic-wipe | ✅ implemented |
 | — | Encrypted at rest by default: state & notes sealed with seed-derived keys; seed in the Keystore | ✅ implemented |
 | — | Auto-lock (inactivity / on background) + wipe after N failed unlock attempts; block a contact | ✅ implemented |
+| — | Images, voice notes, file attachments, reactions | ✅ implemented |
+| — | Edit / delete a single message; per-chat password; local search | ✅ implemented |
+| — | Root / emulator warning; anonymity levels (hops + cover cadence) | ✅ implemented |
+| — | Own F-Droid repository, signed with the same key as the GitHub APKs | ✅ implemented |
 
 All five protocol layers have a working, tested implementation with a
 non-malleable **LIONESS** onion payload; `ShoalClient` unifies them into one
@@ -500,8 +510,12 @@ exists, comparing its own `versionName` against the tag, so bump `version:` in
 
 ```sh
 # after bumping version: in app/pubspec.yaml
-git tag v0.1.1 && git push origin v0.1.1
+git tag v1.1.1 && git push origin v1.1.1
 ```
+
+The release workflow stamps `versionName` from the tag, so the in-app updater
+compares the published tag with the running build even if `pubspec.yaml` lags.
+Keep the two in step anyway: a local `flutter build` reads `pubspec.yaml`.
 
 The release workflow **refuses to publish a debug-signed APK**, before building
 rather than after. CI may fall back to the debug key — a broken build is worth
