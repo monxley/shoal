@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../engine.dart';
 import '../src/rust/api/shoal.dart';
 import '../theme.dart';
+import '../attachments.dart';
 import '../widgets.dart';
 import 'chat.dart';
 
@@ -50,7 +51,13 @@ class _SearchScreenState extends State<SearchScreen> {
     final hits = <_MessageHit>[];
     for (final c in widget.engine.contacts()) {
       for (final m in widget.engine.history(c.shoalId)) {
-        if (m.text.toLowerCase().contains(q)) {
+        final haystack = [
+          m.text,
+          m.fileName,
+          m.replyPreview,
+          if (m.kind != MsgKind.text) m.attachmentLabel,
+        ].join('\n').toLowerCase();
+        if (haystack.contains(q)) {
           hits.add(_MessageHit(c, m));
         }
       }
@@ -59,10 +66,14 @@ class _SearchScreenState extends State<SearchScreen> {
     return hits;
   }
 
-  void _open(Contact c) {
+  void _open(Contact c, {BigInt? focusMessageId}) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ChatScreen(engine: widget.engine, contact: c),
+        builder: (_) => ChatScreen(
+          engine: widget.engine,
+          contact: c,
+          focusMessageId: focusMessageId,
+        ),
       ),
     );
   }
@@ -140,8 +151,14 @@ class _SearchScreenState extends State<SearchScreen> {
                                 ),
                               ],
                             ),
-                            subtitle: _Snippet(text: h.message.text, query: q),
-                            onTap: () => _open(h.contact),
+                            subtitle: _Snippet(
+                              text: h.message.text.isNotEmpty
+                                  ? h.message.text
+                                  : h.message.attachmentLabel,
+                              query: q,
+                            ),
+                            onTap: () =>
+                                _open(h.contact, focusMessageId: h.message.id),
                           )),
                     ],
                     const SizedBox(height: 24),
