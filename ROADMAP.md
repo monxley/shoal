@@ -6,7 +6,7 @@ table in the [README](README.md) and the protocol design in
 priority, see [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
 
 **Where the project stands:** all five protocol layers are implemented and
-tested (10 Rust crates, 179 tests), with a Flutter app (Android-first), a
+tested (10 Rust crates, 180 tests), with a Flutter app (Android-first), a
 signed v1.1.0 release, a self-hosted F-Droid repository, and turnkey
 node/APK deploy scripts. CI runs the Rust suite, the Flutter APK build, and
 an emulator install-and-launch check on every push. The remaining gaps are

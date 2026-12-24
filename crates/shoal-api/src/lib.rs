@@ -92,6 +92,9 @@ const QUOTE_FORWARDED: u8 = 1;
 const QUOTE_REPLY: u8 = 2;
 /// Longest quote preview carried on the wire and stored in history.
 const QUOTE_PREVIEW_CHARS: usize = 140;
+/// Cap on quote frames waiting for a message that has not arrived yet.
+/// A peer that floods unmatched quote frames must not grow this map forever.
+const MAX_PENDING_QUOTES: usize = 256;
 
 // --- attachments ---------------------------------------------------------
 //
@@ -966,6 +969,9 @@ pub struct ShoalApp {
     outgoing_attachments: HashMap<u64, OutgoingAttachment>,
     /// Quote frames that arrived before the message they describe.
     pending_quotes: HashMap<(String, u64), QuoteMeta>,
+    /// Outgoing replies and forwards whose quote frame has not been delivered
+    /// yet. Retried on poll, the same way a failed text send is.
+    quote_retry: std::collections::HashSet<(String, u64)>,
 }
 
 fn seed_array(seed: Vec<u8>) -> Result<[u8; 32], AppError> {
@@ -1117,6 +1123,7 @@ impl ShoalApp {
             incoming_attachments: HashMap::new(),
             outgoing_attachments: HashMap::new(),
             pending_quotes: HashMap::new(),
+            quote_retry: std::collections::HashSet::new(),
         }
     }
 
@@ -1420,6 +1427,7 @@ impl ShoalApp {
             Some(mut msgs) => {
                 msgs.extend(locked.pending.iter().cloned());
                 self.history.insert(shoal_id.clone(), msgs);
+                self.apply_pending_quotes(&shoal_id);
                 self.chat_pw.insert(
                     shoal_id,
                     ChatPw {
@@ -1445,6 +1453,8 @@ impl ShoalApp {
         self.disappearing.remove(shoal_id);
         self.chat_pw.remove(shoal_id);
         self.locked_chats.remove(shoal_id);
+        self.pending_quotes.retain(|(id, _), _| id != shoal_id);
+        self.quote_retry.retain(|(id, _)| id != shoal_id);
     }
 
     // --- Notes (local-only, encrypted self-chat) ------------------------------
@@ -1726,8 +1736,8 @@ impl ShoalApp {
         let ttl = self.disappearing.get(&shoal_id).copied().unwrap_or(0);
         let payload = frame(MSG_TEXT, id, ttl, text.as_bytes());
         let ok = self.deliver(&peer, &bundle, &payload);
-        if ok {
-            self.send_quote(&peer, &bundle, id, &quote);
+        if ok && !self.send_quote(&peer, &bundle, id, &quote) {
+            self.quote_retry.insert((shoal_id.clone(), id));
         }
 
         let now = now_ms();
@@ -1774,12 +1784,24 @@ impl ShoalApp {
         })
     }
 
-    fn send_quote(&mut self, peer: &ShoalId, bundle: &[u8], id: u64, quote: &QuoteMeta) {
+    fn send_quote(&mut self, peer: &ShoalId, bundle: &[u8], id: u64, quote: &QuoteMeta) -> bool {
+        if quote.reply_to == 0 && !quote.forwarded {
+            return true;
+        }
+        let payload = frame(MSG_QUOTE, id, 0, &encode_quote(quote));
+        self.deliver(peer, bundle, &payload)
+    }
+
+    /// Remember that this outgoing message still needs its quote frame sent.
+    fn note_quote_retry(&mut self, shoal_id: &str, id: u64, quote: &QuoteMeta, delivered: bool) {
         if quote.reply_to == 0 && !quote.forwarded {
             return;
         }
-        let payload = frame(MSG_QUOTE, id, 0, &encode_quote(quote));
-        let _ = self.deliver(peer, bundle, &payload);
+        if delivered {
+            self.quote_retry.remove(&(shoal_id.to_string(), id));
+        } else {
+            self.quote_retry.insert((shoal_id.to_string(), id));
+        }
     }
 
     /// Send an attachment (voice note, image, or file) to `shoal_id`.
@@ -1858,7 +1880,8 @@ impl ShoalApp {
         push_short_str(&mut meta, &mime);
         let ok = self.deliver(&peer, &bundle, &frame(MSG_ATTACH_META, id, ttl, &meta));
         if ok {
-            self.send_quote(&peer, &bundle, id, &quote);
+            let quoted = self.send_quote(&peer, &bundle, id, &quote);
+            self.note_quote_retry(&shoal_id, id, &quote, quoted);
         }
 
         let now = now_ms();
@@ -2022,7 +2045,8 @@ impl ShoalApp {
                 reply_preview: m.reply_preview.clone(),
                 forwarded: m.forwarded,
             };
-            self.send_quote(&peer, &bundle, id, &quote);
+            let quoted = self.send_quote(&peer, &bundle, id, &quote);
+            self.note_quote_retry(&shoal_id, id, &quote, quoted);
         }
         if let Some(msgs) = self.history.get_mut(&shoal_id) {
             if let Some(m) = msgs.iter_mut().find(|m| m.from_me && m.id == id) {
@@ -2255,7 +2279,8 @@ impl ShoalApp {
         let payload = frame(MSG_TEXT, id, ttl, text.as_bytes());
         if self.deliver(&peer, &bundle, &payload) {
             if let Some(quote) = quote.as_ref() {
-                self.send_quote(&peer, &bundle, id, quote);
+                let quoted = self.send_quote(&peer, &bundle, id, quote);
+                self.note_quote_retry(&shoal_id, id, quote, quoted);
             }
             if let Some(msgs) = self.history.get_mut(&shoal_id) {
                 if let Some(m) = msgs.iter_mut().find(|m| m.from_me && m.id == id) {
@@ -2286,6 +2311,9 @@ impl ShoalApp {
             .and_then(|msgs| msgs.iter().find(|m| m.id == id))
             .cloned()
             .ok_or(AppError::UnknownContact)?;
+        if source.kind != KIND_TEXT && !source.complete() {
+            return Err(AppError::Protocol("attachment is still arriving".into()));
+        }
         if source.kind == KIND_TEXT {
             self.send_quoted(to_shoal_id.clone(), source.text, 0, true)?;
             let new_id = self
@@ -2333,6 +2361,55 @@ impl ShoalApp {
                 changed |= msgs
                     .iter()
                     .any(|m| m.from_me && m.id == id && m.status == STATUS_SENT);
+            }
+        }
+        changed
+    }
+
+    /// Apply any quote frames that arrived before this chat was unlocked.
+    fn apply_pending_quotes(&mut self, shoal_id: &str) {
+        let pending: Vec<(u64, QuoteMeta)> = self
+            .pending_quotes
+            .iter()
+            .filter(|((id, _), _)| id == shoal_id)
+            .map(|((_, msg_id), meta)| (*msg_id, meta.clone()))
+            .collect();
+        for (msg_id, meta) in pending {
+            if self.apply_quote_to(shoal_id, msg_id, &meta) {
+                self.pending_quotes.remove(&(shoal_id.to_string(), msg_id));
+            }
+        }
+    }
+
+    /// Re-send quote frames whose earlier delivery failed.
+    fn retry_quotes(&mut self) -> bool {
+        let pending: Vec<(String, u64)> = self.quote_retry.iter().cloned().collect();
+        let mut changed = false;
+        for (shoal_id, id) in pending {
+            let Some(contact) = self.contacts.iter().find(|c| c.shoal_id == shoal_id) else {
+                self.quote_retry.remove(&(shoal_id.clone(), id));
+                continue;
+            };
+            let Ok(peer) = ShoalId::decode(&contact.shoal_id) else {
+                continue;
+            };
+            let bundle = contact.bundle.clone();
+            let Some(quote) = self.history.get(&shoal_id).and_then(|msgs| {
+                msgs.iter()
+                    .find(|m| m.from_me && m.id == id)
+                    .map(|m| QuoteMeta {
+                        reply_to: m.reply_to,
+                        reply_kind: m.reply_kind,
+                        reply_preview: m.reply_preview.clone(),
+                        forwarded: m.forwarded,
+                    })
+            }) else {
+                self.quote_retry.remove(&(shoal_id.clone(), id));
+                continue;
+            };
+            if self.send_quote(&peer, &bundle, id, &quote) {
+                self.quote_retry.remove(&(shoal_id, id));
+                changed = true;
             }
         }
         changed
@@ -2487,6 +2564,8 @@ impl ShoalApp {
         // enters the per-chat password this session.
         self.locked_chats = parsed.locked_chats;
         self.chat_pw.clear();
+        self.pending_quotes.clear();
+        self.quote_retry.clear();
         Ok(())
     }
 
@@ -2733,7 +2812,9 @@ impl ShoalApp {
                     if let Some(meta) = parse_quote(content) {
                         if self.apply_quote_to(&shoal_id, id, &meta) {
                             changed = true;
-                        } else {
+                        } else if self.pending_quotes.len() < MAX_PENDING_QUOTES
+                            || self.pending_quotes.contains_key(&(shoal_id.clone(), id))
+                        {
                             self.pending_quotes.insert((shoal_id.clone(), id), meta);
                         }
                     }
@@ -2757,6 +2838,7 @@ impl ShoalApp {
         // Self-heal: retry anything that failed to send earlier now that we've
         // just talked to the relay.
         changed |= self.retry_failed();
+        changed |= self.retry_quotes();
         changed |= self.prune_expired();
         Ok(PollResult {
             messages: out,
@@ -3980,6 +4062,50 @@ mod tests {
         let got = &carol.history(alice.my_shoal_id())[0];
         assert_eq!(got.text, "pass this on");
         assert!(got.forwarded);
+    }
+
+    #[test]
+    fn forward_refuses_an_attachment_that_is_still_arriving() {
+        let mut alice = ShoalApp::create_in_memory(vec![1u8; 32]).unwrap();
+        let mut bob = ShoalApp::create_in_memory(vec![2u8; 32]).unwrap();
+        let carol = ShoalApp::create_in_memory(vec![3u8; 32]).unwrap();
+        alice
+            .add_contact("Bob".into(), bob.my_shoal_id(), bob.my_bundle())
+            .unwrap();
+        alice
+            .add_contact("Carol".into(), carol.my_shoal_id(), carol.my_bundle())
+            .unwrap();
+        bob.add_contact("Alice".into(), alice.my_shoal_id(), alice.my_bundle())
+            .unwrap();
+
+        let id = bob
+            .send_attachment(
+                alice.my_shoal_id(),
+                KIND_FILE,
+                "note.txt".into(),
+                "text/plain".into(),
+                0,
+                b"hello file".to_vec(),
+            )
+            .unwrap();
+        // Deliver only the opening frame, so Alice has a placeholder that is
+        // not complete yet.
+        transfer(&mut bob.store, &mut alice.store);
+        alice.poll().unwrap();
+        let pending = alice
+            .history(bob.my_shoal_id())
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap();
+        assert!(!pending.complete());
+        assert!(alice
+            .forward_message(
+                bob.my_shoal_id(),
+                id,
+                carol.my_shoal_id(),
+                b"hello file".to_vec(),
+            )
+            .is_err());
     }
 
     #[test]

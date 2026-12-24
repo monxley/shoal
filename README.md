@@ -133,7 +133,7 @@ shoal-net     : 22 ok   # Sphinx (LIONESS payload) + Loopix Poisson mixing & cov
 shoal-relay   :  3 ok   # a full conversation over a live in-process Ciphra blind server
 shoal-mix     : 13 ok   # networked mix nodes, gossiped directory, MixnetStore, SURB receive
 shoal-client  : 10 ok   # one-identity messenger: conversations, multi-peer, MITM rejection
-shoal-api     : 38 ok   # UI engine, replies, forwards, attachments, reactions, mixnet
+shoal-api     : 39 ok   # UI engine, replies, forwards, attachments, reactions, mixnet
 ```
 
 The **Flutter app** (`app/`) is the interface on top of `shoal-api`; see
@@ -514,9 +514,9 @@ exists, comparing its own `versionName` against the tag, so bump `version:` in
 git tag v1.1.1 && git push origin v1.1.1
 ```
 
-The release workflow stamps `versionName` from the tag, so the in-app updater
-compares the published tag with the running build even if `pubspec.yaml` lags.
-Keep the two in step anyway: a local `flutter build` reads `pubspec.yaml`.
+The release workflow stamps `versionName` from the tag. A local
+`flutter build` reads `pubspec.yaml`, so keep that version equal to the
+latest release.
 
 The release workflow **refuses to publish a debug-signed APK**, before building
 rather than after. CI may fall back to the debug key — a broken build is worth

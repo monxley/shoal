@@ -22,7 +22,17 @@ import '../widgets.dart';
 class ChatScreen extends StatefulWidget {
   final ShoalEngineController engine;
   final Contact contact;
-  const ChatScreen({super.key, required this.engine, required this.contact});
+
+  /// When set, the chat scrolls to this message after the first frame.
+  /// Used by search so a hit lands on the message, not merely in the chat.
+  final BigInt? focusMessageId;
+
+  const ChatScreen({
+    super.key,
+    required this.engine,
+    required this.contact,
+    this.focusMessageId,
+  });
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -71,6 +81,12 @@ class _ChatScreenState extends State<ChatScreen> {
     _refresh();
     // Opening the chat marks its received messages read (sends read receipts).
     widget.engine.markRead(widget.contact.shoalId);
+    final focus = widget.focusMessageId;
+    if (focus != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _jumpToMessage(focus);
+      });
+    }
   }
 
   /// Whether two messages are close enough in time to belong to one run.
@@ -96,6 +112,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _hasPassword = widget.engine.chatHasPassword(id);
     _disappearingSecs = widget.engine.disappearingSecs(id);
     _history = _locked ? const [] : widget.engine.history(id);
+    _selected.removeWhere((id) => !_history.any((m) => m.id == id));
   }
 
   void _onEngine() {
@@ -324,7 +341,11 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       _scrollToEnd(force: true);
     } catch (e) {
+      // The engine refused the send before storing anything, so put the draft
+      // and the reply target back rather than making the user retype them.
+      _input.text = text;
       if (mounted) {
+        setState(() => _replyTo = replyTo);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Send failed: $e')),
         );
@@ -550,7 +571,8 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (sheet) {
         final contacts = widget.engine
             .contacts()
-            .where((c) => !c.blocked)
+            .where((c) =>
+                !c.blocked && c.shoalId != widget.contact.shoalId)
             .toList();
         return SafeArea(
           child: ListView(
@@ -581,6 +603,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (target == null || !mounted) return;
     try {
       for (final m in messages) {
+        if (m.hasAttachment && !m.complete) {
+          throw StateError('That attachment is still arriving');
+        }
         await widget.engine.forwardMessage(
           fromShoalId: widget.contact.shoalId,
           message: m,
