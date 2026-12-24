@@ -83,9 +83,8 @@ anonymity levels, own-nodes-only routing, and a SOCKS5 / Tor chain. An
 "Advanced" sheet still allows a specific relay or offline mode.
 
 In a conversation the user can send text, photos, voice notes and files; react;
-edit or delete a message; set a disappearing timer; and lock the chat with its
-own password. Sent messages show sent · delivered · read ticks. Identities are
-shared by copyable code: a post-quantum share code is too large for a QR.
-
-Still open on the conversation screen: reply / quote, forward, and
-multi-select. QR scanning is deliberately out of scope.
+edit or delete a message; reply with a quote; forward; multi-select and copy;
+set a disappearing timer; and lock the chat with its own password. Sent
+messages show sent · delivered · read ticks. Identities are shared by copyable
+code: a post-quantum share code is too large for a QR, so QR scanning is out
+of scope.

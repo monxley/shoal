@@ -181,6 +181,14 @@ pub struct ChatMessage {
     pub transfer_have: u32,
     /// Emoji reactions on this message.
     pub reactions: Vec<Reaction>,
+    /// Id of the message this one replies to, or 0 when it is not a reply.
+    pub reply_to: u64,
+    /// Kind of the quoted message (0 text, 1 file, 2 voice, 3 image).
+    pub reply_kind: u8,
+    /// Short snapshot of the quoted message.
+    pub reply_preview: String,
+    /// Whether this message was forwarded from another conversation.
+    pub forwarded: bool,
 }
 
 /// How far a queued attachment upload has got.
@@ -269,6 +277,10 @@ impl From<ApiChatMessage> for ChatMessage {
                     from_me: r.from_me,
                 })
                 .collect(),
+            reply_to: m.reply_to,
+            reply_kind: m.reply_kind,
+            reply_preview: m.reply_preview,
+            forwarded: m.forwarded,
         }
     }
 }
@@ -407,6 +419,31 @@ impl ShoalEngine {
             .map_err(|e| e.to_string())
     }
 
+    /// Send `text` as a reply to the message `reply_to` in the same chat.
+    pub fn send_reply(
+        &self,
+        shoal_id: String,
+        text: String,
+        reply_to: u64,
+    ) -> Result<(), String> {
+        self.with(|app| app.send_reply(shoal_id, text, reply_to))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Forward one message into another conversation. `attachment` is the
+    /// decrypted bytes for a file, photo, or voice note, and empty for text.
+    /// Returns the new message id.
+    pub fn forward_message(
+        &self,
+        from_shoal_id: String,
+        id: u64,
+        to_shoal_id: String,
+        attachment: Vec<u8>,
+    ) -> Result<u64, String> {
+        self.with(|app| app.forward_message(from_shoal_id, id, to_shoal_id, attachment))
+            .map_err(|e| e.to_string())
+    }
+
     /// Retry a message whose earlier send failed (status 3). No-op if `id` is not
     /// a failed outgoing message in this conversation.
     pub fn resend(&self, shoal_id: String, id: u64) -> Result<(), String> {
@@ -475,6 +512,25 @@ impl ShoalEngine {
     ) -> Result<u64, String> {
         self.with(|app| app.send_attachment(shoal_id, kind, file_name, mime, duration_ms, bytes))
             .map_err(|e| e.to_string())
+    }
+
+    /// Send an attachment as a reply. `reply_to` 0 means it is not a reply.
+    pub fn send_attachment_reply(
+        &self,
+        shoal_id: String,
+        kind: u8,
+        file_name: String,
+        mime: String,
+        duration_ms: u32,
+        bytes: Vec<u8>,
+        reply_to: u64,
+    ) -> Result<u64, String> {
+        self.with(|app| {
+            app.send_attachment_quoted(
+                shoal_id, kind, file_name, mime, duration_ms, bytes, reply_to, false,
+            )
+        })
+        .map_err(|e| e.to_string())
     }
 
     /// Push the next batch of a queued attachment, returning chunks sent so far

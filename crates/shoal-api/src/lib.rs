@@ -57,7 +57,8 @@ fn now_ms() -> u64 {
 /// Version tag on exported app state; bump on a format change. v2 adds the
 /// per-message id and delivery status; v1 blobs still load (id 0, status sent).
 /// v8 adds attachment metadata and reactions to every message.
-const APP_STATE_VERSION: u8 = 8;
+/// v9 adds reply / quote fields and the forwarded flag.
+const APP_STATE_VERSION: u8 = 9;
 
 /// PBKDF2 iterations for a per-chat password (heavy, like the notes password —
 /// a rarely-typed human secret deserves real stretching).
@@ -81,6 +82,16 @@ const MSG_DELETE_ONE: u8 = 6; // asks the peer to delete a single message (by id
 const MSG_REACTION: u8 = 7; // an emoji reaction on a message: `target(8) ‖ emoji`
 const MSG_ATTACH_META: u8 = 8; // opens an attachment transfer (see `AttachMeta`)
 const MSG_ATTACH_CHUNK: u8 = 9; // one slice of it: `att_id(8) ‖ index(4) ‖ data`
+/// Quote / forward metadata for the message whose id is the frame id.
+/// Content: `flags(1) ‖ reply_to(8) ‖ reply_kind(1) ‖ preview`.
+/// `flags` bit 0 = forwarded, bit 1 = this message replies to `reply_to`.
+/// Sent as its own frame so a peer that does not yet know this kind still
+/// receives the text or attachment itself (unknown kinds are ignored).
+const MSG_QUOTE: u8 = 10;
+const QUOTE_FORWARDED: u8 = 1;
+const QUOTE_REPLY: u8 = 2;
+/// Longest quote preview carried on the wire and stored in history.
+const QUOTE_PREVIEW_CHARS: usize = 140;
 
 // --- attachments ---------------------------------------------------------
 //
@@ -189,6 +200,68 @@ fn preview_text(m: &ChatMessage) -> String {
         _ if m.file_name.is_empty() => "📎 File".to_string(),
         _ => format!("📎 {}", m.file_name),
     }
+}
+
+/// Clip a quote preview to [`QUOTE_PREVIEW_CHARS`] characters.
+fn clip_preview(s: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= QUOTE_PREVIEW_CHARS {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Snapshot used as the quote shown above a reply.
+fn quote_preview(m: &ChatMessage) -> String {
+    clip_preview(&preview_text(m))
+}
+
+fn encode_quote(meta: &QuoteMeta) -> Vec<u8> {
+    let mut flags = 0u8;
+    if meta.forwarded {
+        flags |= QUOTE_FORWARDED;
+    }
+    if meta.reply_to != 0 {
+        flags |= QUOTE_REPLY;
+    }
+    let mut out = Vec::new();
+    out.push(flags);
+    out.extend_from_slice(&meta.reply_to.to_le_bytes());
+    out.push(meta.reply_kind);
+    push_short_str(&mut out, &clip_preview(&meta.reply_preview));
+    out
+}
+
+fn parse_quote(content: &[u8]) -> Option<QuoteMeta> {
+    if content.len() < 10 {
+        return None;
+    }
+    let flags = content[0];
+    let reply_to = u64::from_le_bytes(content[1..9].try_into().ok()?);
+    let reply_kind = content[9];
+    let (preview, _) = take_short_str(&content[10..])?;
+    let forwarded = flags & QUOTE_FORWARDED != 0;
+    let reply = flags & QUOTE_REPLY != 0 && reply_to != 0;
+    if !forwarded && !reply {
+        return None;
+    }
+    Some(QuoteMeta {
+        reply_to: if reply { reply_to } else { 0 },
+        reply_kind,
+        reply_preview: clip_preview(&preview),
+        forwarded,
+    })
+}
+
+fn apply_quote(msg: &mut ChatMessage, meta: &QuoteMeta) {
+    msg.reply_to = meta.reply_to;
+    msg.reply_kind = meta.reply_kind;
+    msg.reply_preview = meta.reply_preview.clone();
+    msg.forwarded = meta.forwarded;
 }
 
 /// Set (or, for an empty `emoji`, clear) one side's reaction on a message.
@@ -435,6 +508,25 @@ pub struct ChatMessage {
     pub transfer_have: u32,
     /// Emoji reactions on this message, ours and the peer's.
     pub reactions: Vec<Reaction>,
+    /// Id of the message this one replies to, or 0 when it is not a reply.
+    pub reply_to: u64,
+    /// Kind of the quoted message, so the UI can label a photo or voice note
+    /// even after the original has been deleted.
+    pub reply_kind: u8,
+    /// Short snapshot of the quoted message, taken when the reply was sent.
+    pub reply_preview: String,
+    /// Whether this message was forwarded from another conversation.
+    pub forwarded: bool,
+}
+
+/// Quote metadata waiting for the message it describes. The control frame and
+/// the message itself can arrive in either order.
+#[derive(Clone, Debug)]
+struct QuoteMeta {
+    reply_to: u64,
+    reply_kind: u8,
+    reply_preview: String,
+    forwarded: bool,
 }
 
 /// One emoji reaction on a message.
@@ -468,6 +560,10 @@ impl ChatMessage {
             transfer_total: 0,
             transfer_have: 0,
             reactions: Vec::new(),
+            reply_to: 0,
+            reply_kind: KIND_TEXT,
+            reply_preview: String::new(),
+            forwarded: false,
         }
     }
 
@@ -603,6 +699,11 @@ fn write_msg(w: &mut StateWriter, m: &ChatMessage) {
         w.push_bytes(rx.emoji.as_bytes());
         w.push_u8(rx.from_me as u8);
     }
+    // v9: reply / quote and the forwarded flag.
+    w.push_u64(m.reply_to);
+    w.push_u8(m.reply_kind);
+    w.push_bytes(m.reply_preview.as_bytes());
+    w.push_u8(m.forwarded as u8);
 }
 
 /// Read one message written by [`write_msg`], defaulting anything the given
@@ -643,6 +744,12 @@ fn read_msg(r: &mut StateReader, version: u8) -> Option<ChatMessage> {
         });
     }
     m.reactions = reactions;
+    if version >= 9 {
+        m.reply_to = r.u64()?;
+        m.reply_kind = r.u8()?;
+        m.reply_preview = r.string()?;
+        m.forwarded = r.u8()? != 0;
+    }
     // The outgoing-chunk queue lives only in memory, so an upload that was
     // still in flight when the app closed cannot resume itself. Mark it failed
     // rather than restoring a message stuck at "Sending…" with no way forward:
@@ -857,6 +964,8 @@ pub struct ShoalApp {
     incoming_attachments: HashMap<u64, PendingAttachment>,
     /// Attachment uploads whose chunks are still being pushed out.
     outgoing_attachments: HashMap<u64, OutgoingAttachment>,
+    /// Quote frames that arrived before the message they describe.
+    pending_quotes: HashMap<(String, u64), QuoteMeta>,
 }
 
 fn seed_array(seed: Vec<u8>) -> Result<[u8; 32], AppError> {
@@ -1007,6 +1116,7 @@ impl ShoalApp {
             attachments: HashMap::new(),
             incoming_attachments: HashMap::new(),
             outgoing_attachments: HashMap::new(),
+            pending_quotes: HashMap::new(),
         }
     }
 
@@ -1578,6 +1688,30 @@ impl ShoalApp {
     /// dropped. If the conversation has a disappearing timer, the message
     /// carries it and expires. Only an unknown contact / bad bundle is an error.
     pub fn send(&mut self, shoal_id: String, text: String) -> Result<(), AppError> {
+        self.send_quoted(shoal_id, text, 0, false)
+    }
+
+    /// Send `text` as a reply to `reply_to` in the same conversation.
+    /// `reply_to` must name a message already in this chat.
+    pub fn send_reply(
+        &mut self,
+        shoal_id: String,
+        text: String,
+        reply_to: u64,
+    ) -> Result<(), AppError> {
+        if reply_to == 0 {
+            return self.send(shoal_id, text);
+        }
+        self.send_quoted(shoal_id, text, reply_to, false)
+    }
+
+    fn send_quoted(
+        &mut self,
+        shoal_id: String,
+        text: String,
+        reply_to: u64,
+        forwarded: bool,
+    ) -> Result<(), AppError> {
         let contact = self
             .contacts
             .iter()
@@ -1586,10 +1720,15 @@ impl ShoalApp {
         let peer = ShoalId::decode(&contact.shoal_id).map_err(|_| AppError::BadContact)?;
         let bundle = contact.bundle.clone();
 
+        let quote = self.quote_for(&shoal_id, reply_to, forwarded)?;
+
         let id = rand_u64();
         let ttl = self.disappearing.get(&shoal_id).copied().unwrap_or(0);
         let payload = frame(MSG_TEXT, id, ttl, text.as_bytes());
         let ok = self.deliver(&peer, &bundle, &payload);
+        if ok {
+            self.send_quote(&peer, &bundle, id, &quote);
+        }
 
         let now = now_ms();
         let mut msg = ChatMessage::text(
@@ -1600,8 +1739,47 @@ impl ShoalApp {
             if ok { STATUS_SENT } else { STATUS_FAILED },
         );
         msg.expires_at_ms = if ttl == 0 { 0 } else { now + ttl as u64 * 1000 };
+        apply_quote(&mut msg, &quote);
         self.history.entry(shoal_id).or_default().push(msg);
         Ok(())
+    }
+
+    /// Build quote metadata for an outgoing message. `reply_to` 0 means this
+    /// is not a reply. A missing target is an error: the quote would point at
+    /// nothing the sender can see.
+    fn quote_for(
+        &self,
+        shoal_id: &str,
+        reply_to: u64,
+        forwarded: bool,
+    ) -> Result<QuoteMeta, AppError> {
+        if reply_to == 0 {
+            return Ok(QuoteMeta {
+                reply_to: 0,
+                reply_kind: KIND_TEXT,
+                reply_preview: String::new(),
+                forwarded,
+            });
+        }
+        let target = self
+            .history
+            .get(shoal_id)
+            .and_then(|msgs| msgs.iter().find(|m| m.id == reply_to))
+            .ok_or(AppError::UnknownContact)?;
+        Ok(QuoteMeta {
+            reply_to,
+            reply_kind: target.kind,
+            reply_preview: quote_preview(target),
+            forwarded,
+        })
+    }
+
+    fn send_quote(&mut self, peer: &ShoalId, bundle: &[u8], id: u64, quote: &QuoteMeta) {
+        if quote.reply_to == 0 && !quote.forwarded {
+            return;
+        }
+        let payload = frame(MSG_QUOTE, id, 0, &encode_quote(quote));
+        let _ = self.deliver(peer, bundle, &payload);
     }
 
     /// Send an attachment (voice note, image, or file) to `shoal_id`.
@@ -1627,6 +1805,32 @@ impl ShoalApp {
         duration_ms: u32,
         bytes: Vec<u8>,
     ) -> Result<u64, AppError> {
+        self.send_attachment_quoted(
+            shoal_id,
+            kind,
+            file_name,
+            mime,
+            duration_ms,
+            bytes,
+            0,
+            false,
+        )
+    }
+
+    /// Send an attachment as a reply and/or a forward. `reply_to` 0 means the
+    /// attachment is not a reply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_attachment_quoted(
+        &mut self,
+        shoal_id: String,
+        kind: u8,
+        file_name: String,
+        mime: String,
+        duration_ms: u32,
+        bytes: Vec<u8>,
+        reply_to: u64,
+        forwarded: bool,
+    ) -> Result<u64, AppError> {
         if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT {
             return Err(AppError::Protocol("attachment too large".into()));
         }
@@ -1637,6 +1841,8 @@ impl ShoalApp {
             .ok_or(AppError::UnknownContact)?;
         let peer = ShoalId::decode(&contact.shoal_id).map_err(|_| AppError::BadContact)?;
         let bundle = contact.bundle.clone();
+
+        let quote = self.quote_for(&shoal_id, reply_to, forwarded)?;
 
         let id = rand_u64();
         let ttl = self.disappearing.get(&shoal_id).copied().unwrap_or(0);
@@ -1651,6 +1857,9 @@ impl ShoalApp {
         push_short_str(&mut meta, &file_name);
         push_short_str(&mut meta, &mime);
         let ok = self.deliver(&peer, &bundle, &frame(MSG_ATTACH_META, id, ttl, &meta));
+        if ok {
+            self.send_quote(&peer, &bundle, id, &quote);
+        }
 
         let now = now_ms();
         let mut msg = ChatMessage::text(
@@ -1669,6 +1878,7 @@ impl ShoalApp {
         msg.transfer_total = total;
         // Climbs as `pump_attachment` sends each batch.
         msg.transfer_have = 0;
+        apply_quote(&mut msg, &quote);
         // The chunks are *not* sent here. Pushing thousands of packets in one
         // call would hold the engine lock for the whole upload, freezing every
         // other engine call (including the UI's) until it finished. Instead the
@@ -1800,6 +2010,19 @@ impl ShoalApp {
             // would arrive with nothing to attach them to. Leave the message
             // FAILED and queue nothing — the retry is still there to press.
             return Ok(());
+        }
+        if let Some(m) = self
+            .history
+            .get(&shoal_id)
+            .and_then(|msgs| msgs.iter().find(|m| m.from_me && m.id == id))
+        {
+            let quote = QuoteMeta {
+                reply_to: m.reply_to,
+                reply_kind: m.reply_kind,
+                reply_preview: m.reply_preview.clone(),
+                forwarded: m.forwarded,
+            };
+            self.send_quote(&peer, &bundle, id, &quote);
         }
         if let Some(msgs) = self.history.get_mut(&shoal_id) {
             if let Some(m) = msgs.iter_mut().find(|m| m.from_me && m.id == id) {
@@ -2018,8 +2241,22 @@ impl ShoalApp {
         });
         let Some(text) = text else { return Ok(()) };
 
+        let quote = self.history.get(&shoal_id).and_then(|msgs| {
+            msgs.iter()
+                .find(|m| m.from_me && m.id == id && m.kind == KIND_TEXT)
+                .map(|m| QuoteMeta {
+                    reply_to: m.reply_to,
+                    reply_kind: m.reply_kind,
+                    reply_preview: m.reply_preview.clone(),
+                    forwarded: m.forwarded,
+                })
+        });
+
         let payload = frame(MSG_TEXT, id, ttl, text.as_bytes());
         if self.deliver(&peer, &bundle, &payload) {
+            if let Some(quote) = quote.as_ref() {
+                self.send_quote(&peer, &bundle, id, quote);
+            }
             if let Some(msgs) = self.history.get_mut(&shoal_id) {
                 if let Some(m) = msgs.iter_mut().find(|m| m.from_me && m.id == id) {
                     m.status = STATUS_SENT;
@@ -2027,6 +2264,51 @@ impl ShoalApp {
             }
         }
         Ok(())
+    }
+
+    /// Forward one message from `from_shoal_id` into the conversation `to_shoal_id`.
+    ///
+    /// Text is re-sent as a new message marked forwarded. An attachment needs
+    /// its bytes, which live outside the engine once the UI has persisted them,
+    /// so the caller passes them in; pass an empty slice for a text message.
+    /// The forward does not carry the original reply quote — it is a new
+    /// message in the destination chat.
+    pub fn forward_message(
+        &mut self,
+        from_shoal_id: String,
+        id: u64,
+        to_shoal_id: String,
+        attachment: Vec<u8>,
+    ) -> Result<u64, AppError> {
+        let source = self
+            .history
+            .get(&from_shoal_id)
+            .and_then(|msgs| msgs.iter().find(|m| m.id == id))
+            .cloned()
+            .ok_or(AppError::UnknownContact)?;
+        if source.kind == KIND_TEXT {
+            self.send_quoted(to_shoal_id.clone(), source.text, 0, true)?;
+            let new_id = self
+                .history
+                .get(&to_shoal_id)
+                .and_then(|msgs| msgs.last())
+                .map(|m| m.id)
+                .unwrap_or(0);
+            return Ok(new_id);
+        }
+        if attachment.is_empty() {
+            return Err(AppError::Protocol("attachment bytes required".into()));
+        }
+        self.send_attachment_quoted(
+            to_shoal_id,
+            source.kind,
+            source.file_name,
+            source.mime,
+            source.duration_ms,
+            attachment,
+            0,
+            true,
+        )
     }
 
     /// Re-attempt every failed outgoing message across all conversations. Same
@@ -2054,6 +2336,24 @@ impl ShoalApp {
             }
         }
         changed
+    }
+
+    /// Apply quote metadata to a message already stored for `shoal_id`.
+    /// Returns false when that message has not arrived yet.
+    fn apply_quote_to(&mut self, shoal_id: &str, id: u64, meta: &QuoteMeta) -> bool {
+        if let Some(msgs) = self.history.get_mut(shoal_id) {
+            if let Some(m) = msgs.iter_mut().find(|m| !m.from_me && m.id == id) {
+                apply_quote(m, meta);
+                return true;
+            }
+        }
+        if let Some(locked) = self.locked_chats.get_mut(shoal_id) {
+            if let Some(m) = locked.pending.iter_mut().find(|m| !m.from_me && m.id == id) {
+                apply_quote(m, meta);
+                return true;
+            }
+        }
+        false
     }
 
     /// Send a receipt (delivered/read) for message `id` back to `peer` on the
@@ -2276,6 +2576,9 @@ impl ShoalApp {
                     let now = now_ms();
                     let mut msg = ChatMessage::text(false, text.clone(), now, id, STATUS_SENT);
                     msg.expires_at_ms = if ttl == 0 { 0 } else { now + ttl as u64 * 1000 };
+                    if let Some(quote) = self.pending_quotes.remove(&(shoal_id.clone(), id)) {
+                        apply_quote(&mut msg, &quote);
+                    }
                     // If the chat is locked, buffer the message (its plaintext
                     // history isn't in memory); it merges in on unlock.
                     if let Some(locked) = self.locked_chats.get_mut(&shoal_id) {
@@ -2375,6 +2678,10 @@ impl ShoalApp {
                             msg.duration_ms = duration_ms;
                             msg.transfer_total = chunks;
                             msg.transfer_have = 0;
+                            if let Some(quote) = self.pending_quotes.remove(&(shoal_id.clone(), id))
+                            {
+                                apply_quote(&mut msg, &quote);
+                            }
                             self.incoming_attachments.insert(
                                 id,
                                 PendingAttachment {
@@ -2417,6 +2724,17 @@ impl ShoalApp {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                MSG_QUOTE => {
+                    // Quote / forward metadata for a message that may already
+                    // be in history, or may still be in flight.
+                    if let Some(meta) = parse_quote(content) {
+                        if self.apply_quote_to(&shoal_id, id, &meta) {
+                            changed = true;
+                        } else {
+                            self.pending_quotes.insert((shoal_id.clone(), id), meta);
                         }
                     }
                 }
@@ -3539,6 +3857,142 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert_eq!(h[0].text, "before lock");
         assert_eq!(h[1].text, "while locked");
+    }
+
+    #[test]
+    fn reply_carries_a_quote_to_the_peer_and_survives_restart() {
+        let mut alice = ShoalApp::create_in_memory(vec![1u8; 32]).unwrap();
+        let mut bob = ShoalApp::create_in_memory(vec![2u8; 32]).unwrap();
+        alice
+            .add_contact("Bob".into(), bob.my_shoal_id(), bob.my_bundle())
+            .unwrap();
+        bob.add_contact("Alice".into(), alice.my_shoal_id(), alice.my_bundle())
+            .unwrap();
+
+        alice.send(bob.my_shoal_id(), "original".into()).unwrap();
+        let original = alice.history(bob.my_shoal_id())[0].id;
+        transfer(&mut alice.store, &mut bob.store);
+        bob.poll().unwrap();
+
+        bob.send_reply(alice.my_shoal_id(), "answering".into(), original)
+            .unwrap();
+        let reply = &bob.history(alice.my_shoal_id())[1];
+        assert_eq!(reply.reply_to, original);
+        assert_eq!(reply.reply_preview, "original");
+
+        transfer(&mut bob.store, &mut alice.store);
+        alice.poll().unwrap();
+        let got = alice
+            .history(bob.my_shoal_id())
+            .into_iter()
+            .find(|m| m.text == "answering")
+            .unwrap();
+        assert_eq!(got.reply_to, original);
+        assert_eq!(got.reply_preview, "original");
+        assert!(!got.forwarded);
+
+        let blob = alice.export_state();
+        let mut restored = ShoalApp::create_in_memory(vec![1u8; 32]).unwrap();
+        restored.restore_state(blob).unwrap();
+        let kept = restored
+            .history(bob.my_shoal_id())
+            .into_iter()
+            .find(|m| m.text == "answering")
+            .unwrap();
+        assert_eq!(kept.reply_to, original);
+        assert_eq!(kept.reply_preview, "original");
+    }
+
+    #[test]
+    fn quote_frame_can_arrive_before_the_message_it_describes() {
+        let mut alice = ShoalApp::create_in_memory(vec![1u8; 32]).unwrap();
+        let mut bob = ShoalApp::create_in_memory(vec![2u8; 32]).unwrap();
+        alice
+            .add_contact("Bob".into(), bob.my_shoal_id(), bob.my_bundle())
+            .unwrap();
+        bob.add_contact("Alice".into(), alice.my_shoal_id(), alice.my_bundle())
+            .unwrap();
+
+        alice.send(bob.my_shoal_id(), "first".into()).unwrap();
+        let original = alice.history(bob.my_shoal_id())[0].id;
+        transfer(&mut alice.store, &mut bob.store);
+        bob.poll().unwrap();
+        bob.send_reply(alice.my_shoal_id(), "second".into(), original)
+            .unwrap();
+
+        // Deliver only the quote control first by splitting the mailbox: poll
+        // applies frames in arrival order, so hand Alice the quote envelope
+        // ahead of the text by receiving into a scratch history via two polls
+        // after reordering the store. The in-memory store returns insertion
+        // order, so send the quote by polling after moving envelopes.
+        let (Store::Memory(from), Store::Memory(to)) = (&mut bob.store, &mut alice.store) else {
+            unreachable!()
+        };
+        let (_, mut envelopes) = from.fetch_since(0).unwrap();
+        envelopes.reverse();
+        for e in envelopes {
+            to.put(e).unwrap();
+        }
+        alice.poll().unwrap();
+        let got = alice
+            .history(bob.my_shoal_id())
+            .into_iter()
+            .find(|m| m.text == "second")
+            .expect("reply text still arrives when the quote frame is reordered");
+        assert_eq!(got.reply_to, original);
+        assert_eq!(got.reply_preview, "first");
+    }
+
+    #[test]
+    fn forward_marks_the_copy_and_delivers_the_text() {
+        let mut alice = ShoalApp::create_in_memory(vec![1u8; 32]).unwrap();
+        let mut bob = ShoalApp::create_in_memory(vec![2u8; 32]).unwrap();
+        let mut carol = ShoalApp::create_in_memory(vec![3u8; 32]).unwrap();
+        alice
+            .add_contact("Bob".into(), bob.my_shoal_id(), bob.my_bundle())
+            .unwrap();
+        alice
+            .add_contact("Carol".into(), carol.my_shoal_id(), carol.my_bundle())
+            .unwrap();
+        bob.add_contact("Alice".into(), alice.my_shoal_id(), alice.my_bundle())
+            .unwrap();
+        carol
+            .add_contact("Alice".into(), alice.my_shoal_id(), alice.my_bundle())
+            .unwrap();
+
+        bob.send(alice.my_shoal_id(), "pass this on".into())
+            .unwrap();
+        transfer(&mut bob.store, &mut alice.store);
+        alice.poll().unwrap();
+        let id = alice.history(bob.my_shoal_id())[0].id;
+
+        alice
+            .forward_message(bob.my_shoal_id(), id, carol.my_shoal_id(), Vec::new())
+            .unwrap();
+        let local = alice.history(carol.my_shoal_id());
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].text, "pass this on");
+        assert!(local[0].forwarded);
+        assert_eq!(local[0].reply_to, 0);
+
+        transfer(&mut alice.store, &mut carol.store);
+        carol.poll().unwrap();
+        let got = &carol.history(alice.my_shoal_id())[0];
+        assert_eq!(got.text, "pass this on");
+        assert!(got.forwarded);
+    }
+
+    #[test]
+    fn reply_to_a_missing_message_is_rejected() {
+        let mut alice = ShoalApp::create_in_memory(vec![1u8; 32]).unwrap();
+        let bob = ShoalApp::create_in_memory(vec![2u8; 32]).unwrap();
+        alice
+            .add_contact("Bob".into(), bob.my_shoal_id(), bob.my_bundle())
+            .unwrap();
+        assert!(alice
+            .send_reply(bob.my_shoal_id(), "nope".into(), 99)
+            .is_err());
+        assert!(alice.history(bob.my_shoal_id()).is_empty());
     }
 
     #[test]

@@ -49,6 +49,20 @@ class _ChatScreenState extends State<ChatScreen> {
   /// off-screen — drives the jump-to-latest button.
   bool _showJumpToEnd = false;
 
+  /// The message the composer is currently replying to, if any.
+  ChatMessage? _replyTo;
+
+  /// Multi-select. Empty means the chat is in its normal reading mode.
+  final Set<BigInt> _selected = {};
+
+  /// Keys so a tap on a quote can scroll the original into view.
+  final Map<BigInt, GlobalKey> _messageKeys = {};
+
+  bool get _selecting => _selected.isNotEmpty;
+
+  GlobalKey _keyFor(BigInt id) =>
+      _messageKeys.putIfAbsent(id, GlobalKey.new);
+
   @override
   void initState() {
     super.initState();
@@ -292,12 +306,22 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty) return;
+    final replyTo = _replyTo;
     _input.clear();
+    setState(() => _replyTo = null);
     HapticFeedback.lightImpact();
     try {
       // Always stores the message locally (even if the network send fails, it's
       // kept and retried), so it never vanishes from the chat.
-      await widget.engine.send(shoalId: widget.contact.shoalId, text: text);
+      if (replyTo != null) {
+        await widget.engine.sendReply(
+          shoalId: widget.contact.shoalId,
+          text: text,
+          replyTo: replyTo.id,
+        );
+      } else {
+        await widget.engine.send(shoalId: widget.contact.shoalId, text: text);
+      }
       _scrollToEnd(force: true);
     } catch (e) {
       if (mounted) {
@@ -318,6 +342,8 @@ class _ChatScreenState extends State<ChatScreen> {
     int durationMs = 0,
   }) async {
     try {
+      final replyTo = _replyTo?.id;
+      if (_replyTo != null) setState(() => _replyTo = null);
       await widget.engine.sendAttachment(
         shoalId: widget.contact.shoalId,
         kind: kind,
@@ -325,6 +351,7 @@ class _ChatScreenState extends State<ChatScreen> {
         mime: mime,
         bytes: bytes,
         durationMs: durationMs,
+        replyTo: replyTo,
       );
       _scrollToEnd(force: true);
     } catch (e) {
@@ -446,15 +473,189 @@ class _ChatScreenState extends State<ChatScreen> {
           orElse: () => widget.contact)
       .blocked;
 
+  void _toggleSelected(ChatMessage message) {
+    setState(() {
+      if (!_selected.add(message.id)) _selected.remove(message.id);
+    });
+  }
+
+  void _clearSelection() => setState(_selected.clear);
+
+  List<ChatMessage> get _selectedMessages =>
+      _history.where((m) => _selected.contains(m.id)).toList();
+
+  Future<void> _copySelected() async {
+    final text = _selectedMessages.map((m) => m.copyText).join('\n');
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(_selected.length == 1
+            ? 'Message copied'
+            : '${_selected.length} messages copied'),
+      ),
+    );
+    _clearSelection();
+  }
+
+  Future<void> _deleteSelected() async {
+    final shoalId = widget.contact.shoalId;
+    final chosen = _selectedMessages;
+    final allMine = chosen.isNotEmpty && chosen.every((m) => m.fromMe);
+    final forBoth = allMine
+        ? await showDialog<bool>(
+            context: context,
+            builder: (d) => AlertDialog(
+              backgroundColor: ShoalColor.surface,
+              title: const Text('Delete messages?',
+                  style: TextStyle(color: ShoalColor.textPrimary)),
+              content: Text(
+                chosen.length == 1
+                    ? 'Delete this message for you, or for everyone?'
+                    : 'Delete these messages for you, or for everyone?',
+                style: const TextStyle(color: ShoalColor.textSecondary),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(d),
+                  child: const Text('Cancel',
+                      style: TextStyle(color: ShoalColor.textSecondary)),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(d, false),
+                  child: const Text('Delete for me',
+                      style: TextStyle(color: ShoalColor.textPrimary)),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(d, true),
+                  child: const Text('Delete for everyone',
+                      style: TextStyle(color: ShoalColor.danger)),
+                ),
+              ],
+            ),
+          )
+        : false;
+    if (forBoth == null) return;
+    for (final m in chosen) {
+      await widget.engine.deleteMessage(shoalId, m.id, forBoth: forBoth);
+    }
+    if (mounted) _clearSelection();
+  }
+
+  Future<void> _forwardMessages(List<ChatMessage> messages) async {
+    if (messages.isEmpty) return;
+    final target = await showModalBottomSheet<Contact>(
+      context: context,
+      builder: (sheet) {
+        final contacts = widget.engine
+            .contacts()
+            .where((c) => !c.blocked)
+            .toList();
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Text('Forward to', style: ShoalType.heading),
+              ),
+              if (contacts.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Add a contact before forwarding.',
+                      style: ShoalType.secondary),
+                ),
+              for (final c in contacts)
+                ListTile(
+                  leading: ContactAvatar(name: c.name, size: 36),
+                  title: Text(c.name,
+                      style: const TextStyle(color: ShoalColor.textPrimary)),
+                  onTap: () => Navigator.pop(sheet, c),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (target == null || !mounted) return;
+    try {
+      for (final m in messages) {
+        await widget.engine.forwardMessage(
+          fromShoalId: widget.contact.shoalId,
+          message: m,
+          toShoalId: target.shoalId,
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Forwarded to ${target.name}')),
+      );
+      _clearSelection();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not forward: $e')),
+      );
+    }
+  }
+
+  Future<void> _jumpToMessage(BigInt id) async {
+    final ctx = _messageKeys[id]?.currentContext;
+    if (ctx != null) {
+      await Scrollable.ensureVisible(
+        ctx,
+        duration: ShoalMotion.medium,
+        alignment: 0.3,
+      );
+      return;
+    }
+    final i = _history.indexWhere((m) => m.id == id);
+    if (i < 0 || !_scroll.hasClients) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Original message is no longer in this chat')),
+      );
+      return;
+    }
+    final max = _scroll.position.maxScrollExtent;
+    final guess = _history.length <= 1 ? 0.0 : max * (i / (_history.length - 1));
+    _scroll.jumpTo(guess.clamp(0.0, max));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final again = _messageKeys[id]?.currentContext;
+      if (again != null) {
+        Scrollable.ensureVisible(
+          again,
+          duration: ShoalMotion.medium,
+          alignment: 0.3,
+        );
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     // Both come from the cache refreshed on engine changes — see `_refresh`.
     final locked = _locked;
     final history = _history;
-    return Scaffold(
+    return PopScope(
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _clearSelection();
+      },
+      child: Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
-        title: Row(
+        leading: _selecting
+            ? IconButton(
+                tooltip: 'Cancel selection',
+                icon: const Icon(Icons.close_rounded),
+                onPressed: _clearSelection,
+              )
+            : null,
+        title: _selecting
+            ? Text('${_selected.length} selected', style: ShoalType.heading)
+            : Row(
           children: [
             ContactAvatar(name: widget.contact.name, size: 36),
             const SizedBox(width: 12),
@@ -481,7 +682,25 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ],
         ),
-        actions: [
+        actions: _selecting
+            ? [
+                IconButton(
+                  tooltip: 'Copy',
+                  icon: const Icon(Icons.copy_rounded),
+                  onPressed: _copySelected,
+                ),
+                IconButton(
+                  tooltip: 'Forward',
+                  icon: const Icon(Icons.shortcut_rounded),
+                  onPressed: () => _forwardMessages(_selectedMessages),
+                ),
+                IconButton(
+                  tooltip: 'Delete',
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  onPressed: _deleteSelected,
+                ),
+              ]
+            : [
           IconButton(
             tooltip: 'Disappearing messages',
             icon: Icon(
@@ -575,7 +794,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                     children: [
                                       if (showDay)
                                         _DaySeparator(ms: msg.timestampMs.toInt()),
-                                      _BubbleEntrance(
+                                      KeyedSubtree(
+                                        key: _keyFor(msg.id),
+                                        child: _BubbleEntrance(
                                         // Keyed by message id so the animation runs once,
                                         // when the message first appears — not again on
                                         // every rebuild or receipt tick.
@@ -586,6 +807,14 @@ class _ChatScreenState extends State<ChatScreen> {
                                           shoalId: widget.contact.shoalId,
                                           firstInGroup: firstInGroup,
                                           lastInGroup: lastInGroup,
+                                          selecting: _selecting,
+                                          selected: _selected.contains(msg.id),
+                                          onSelect: () => _toggleSelected(msg),
+                                          onReply: () => setState(() => _replyTo = msg),
+                                          onForward: () => _forwardMessages([msg]),
+                                          onQuoteTap: msg.replyTo == BigInt.zero
+                                              ? null
+                                              : () => _jumpToMessage(msg.replyTo),
                                           // An attachment retry needs its bytes back from
                                           // storage, a different path than text.
                                           onRetry: () => msg.hasAttachment
@@ -596,6 +825,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                   id: msg.id,
                                                 ),
                                         ),
+                                      ),
                                       ),
                                     ],
                                   );
@@ -614,6 +844,11 @@ class _ChatScreenState extends State<ChatScreen> {
                             ],
                           ),
                   ),
+                  if (_replyTo != null)
+                    _ReplyBar(
+                      message: _replyTo!,
+                      onCancel: () => setState(() => _replyTo = null),
+                    ),
                   _Composer(
                     controller: _input,
                     onSend: _send,
@@ -629,6 +864,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ],
               ),
             ),
+      ),
     );
   }
 }
@@ -648,19 +884,31 @@ class _Bubble extends StatelessWidget {
   /// once per thought rather than once per line.
   final bool firstInGroup;
   final bool lastInGroup;
+  final bool selecting;
+  final bool selected;
+  final VoidCallback onSelect;
+  final VoidCallback onReply;
+  final VoidCallback onForward;
+  final VoidCallback? onQuoteTap;
 
   const _Bubble({
     required this.message,
     required this.engine,
     required this.shoalId,
+    required this.onSelect,
+    required this.onReply,
+    required this.onForward,
     this.onRetry,
+    this.onQuoteTap,
     this.firstInGroup = true,
     this.lastInGroup = true,
+    this.selecting = false,
+    this.selected = false,
   });
 
   void _copy(BuildContext context) {
     HapticFeedback.mediumImpact();
-    Clipboard.setData(ClipboardData(text: message.text));
+    Clipboard.setData(ClipboardData(text: message.copyText));
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Message copied')),
     );
@@ -697,7 +945,37 @@ class _Bubble extends StatelessWidget {
               },
             ),
             const Divider(height: 1, color: ShoalColor.surfaceElevated),
-            if (isText)
+            ListTile(
+              leading:
+                  const Icon(Icons.reply_rounded, color: ShoalColor.textPrimary),
+              title: const Text('Reply',
+                  style: TextStyle(color: ShoalColor.textPrimary)),
+              onTap: () {
+                Navigator.pop(sheet);
+                onReply();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.shortcut_rounded,
+                  color: ShoalColor.textPrimary),
+              title: const Text('Forward',
+                  style: TextStyle(color: ShoalColor.textPrimary)),
+              onTap: () {
+                Navigator.pop(sheet);
+                onForward();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist_rounded,
+                  color: ShoalColor.textPrimary),
+              title: const Text('Select',
+                  style: TextStyle(color: ShoalColor.textPrimary)),
+              onTap: () {
+                Navigator.pop(sheet);
+                onSelect();
+              },
+            ),
+            if (isText || message.hasAttachment)
               ListTile(
                 leading:
                     const Icon(Icons.copy_rounded, color: ShoalColor.textPrimary),
@@ -795,19 +1073,29 @@ class _Bubble extends StatelessWidget {
     final showMeta = lastInGroup || failed || message.edited;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Column(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: selected
+              ? ShoalColor.accent.withValues(alpha: 0.08)
+              : Colors.transparent,
+        ),
+        child: Column(
         crossAxisAlignment:
             mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
           GestureDetector(
-            onLongPress: () => _showActions(context),
-            onTap: failed ? onRetry : null,
+            onLongPress: selecting ? onSelect : () => _showActions(context),
+            onTap: selecting
+                ? onSelect
+                : (failed ? onRetry : null),
             // Double-tap to like, the gesture everyone already expects.
-            onDoubleTap: () {
-              HapticFeedback.mediumImpact();
-              final liked = message.reactions.any((r) => r.fromMe);
-              engine.react(shoalId, message.id, liked ? '' : '❤️');
-            },
+            onDoubleTap: selecting
+                ? null
+                : () {
+                    HapticFeedback.mediumImpact();
+                    final liked = message.reactions.any((r) => r.fromMe);
+                    engine.react(shoalId, message.id, liked ? '' : '❤️');
+                  },
             child: Container(
               constraints: BoxConstraints(
                 // Capped by a reading measure as well as a fraction, so on a
@@ -852,6 +1140,22 @@ class _Bubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (message.forwarded)
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: EdgeInsets.only(bottom: 4),
+                        child: Text('Forwarded', style: ShoalType.meta),
+                      ),
+                    ),
+                  if (message.replyTo != BigInt.zero)
+                    _QuoteChip(
+                      preview: quoteLabel(
+                        kind: message.replyKind,
+                        preview: message.replyPreview,
+                      ),
+                      onTap: onQuoteTap,
+                    ),
                   if (message.hasAttachment)
                     AttachmentContent(
                       message: message,
@@ -917,6 +1221,76 @@ class _Bubble extends StatelessWidget {
             engine: engine,
             shoalId: shoalId,
             mine: mine,
+          ),
+        ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The quote shown above a reply, and the bar above the composer while a reply
+/// is being written.
+class _QuoteChip extends StatelessWidget {
+  final String preview;
+  final VoidCallback? onTap;
+  const _QuoteChip({required this.preview, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: ShoalColor.background.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(ShoalRadius.sm),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(ShoalRadius.sm),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+            decoration: const BoxDecoration(
+              border: Border(
+                left: BorderSide(color: ShoalColor.accent, width: 2),
+              ),
+            ),
+            child: Text(
+              preview,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: ShoalType.secondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReplyBar extends StatelessWidget {
+  final ChatMessage message;
+  final VoidCallback onCancel;
+  const _ReplyBar({required this.message, required this.onCancel});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(
+          ShoalSpace.s3, ShoalSpace.s2, ShoalSpace.s2, 0),
+      color: ShoalColor.background,
+      child: Row(
+        children: [
+          Expanded(
+            child: _QuoteChip(
+              preview: message.copyText,
+              onTap: null,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Cancel reply',
+            icon: const Icon(Icons.close_rounded, color: ShoalColor.textSecondary),
+            onPressed: onCancel,
           ),
         ],
       ),

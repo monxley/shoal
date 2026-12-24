@@ -6,13 +6,13 @@ table in the [README](README.md) and the protocol design in
 priority, see [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
 
 **Where the project stands:** all five protocol layers are implemented and
-tested (10 Rust crates, 175 tests), with a Flutter app (Android-first), a
+tested (10 Rust crates, 179 tests), with a Flutter app (Android-first), a
 signed v1.1.0 release, a self-hosted F-Droid repository, and turnkey
 node/APK deploy scripts. CI runs the Rust suite, the Flutter APK build, and
 an emulator install-and-launch check on every push. The remaining gaps are
-**chat UX** (reply / quote, forward, multi-select), **infrastructure** (a
-single seed node), and **verification** (no external audit). The roadmap is
-ordered to close those in that order of leverage.
+**infrastructure** (a single seed node) and **verification** (no external
+audit). Reply, quote, forward, and multi-select are in the conversation
+screen. The roadmap is ordered to close the remaining gaps by leverage.
 
 Status legend: 🔜 next · 📋 planned · 🔬 research / hard · ⏳ future
 
@@ -22,7 +22,7 @@ Status legend: 🔜 next · 📋 planned · 🔬 research / hard · ⏳ future
 
 | # | Item | Notes |
 |---|---|---|
-| 1.1 | 🔜 **Reply / quote, forward, multi-select + copy** | Baseline chat UX still missing from the conversation screen |
+| 1.1 | ✅ **Reply / quote, forward, multi-select + copy** | Done — quote frame inside the ratchet; older peers still see the message text |
 | 1.2 | ✅ **Root / emulator detection** with a warning | Done — `device_integrity.dart`, banner on the chat list |
 | 1.3 | ✅ Per-chat password (lock an individual conversation) | Done — sealed history, messages buffer while locked |
 | 1.4 | ✅ Edit / delete a **single** message for both sides | Done — `MSG_EDIT` and `MSG_DELETE_ONE` |
@@ -51,7 +51,7 @@ Status legend: 🔜 next · 📋 planned · 🔬 research / hard · ⏳ future
 | 3.3 | ✅ File attachments | Done — any file, sealed at rest, opens via the OS |
 | 3.4 | 📋 Typing / presence (opt-in, inside the ratchet) | Low — but a metadata trade-off, off by default |
 | 3.5 | ✅ Message reactions | Done — one emoji per side, synced both ways |
-| 3.6 | 🔜 Reply-to / quoted messages | A target id on the text frame; ships with 1.1 |
+| 3.6 | ✅ Reply-to / quoted messages | Done — `MSG_QUOTE` carries the target id and a short preview |
 
 **On the attachment sub-protocol (3.1–3.3).** The mixnet carries fixed-size
 Sphinx payloads, so anything larger than one packet is split into chunks that
