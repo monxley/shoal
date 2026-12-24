@@ -2,7 +2,7 @@
 
 The Shoal messenger UI — **Flutter** on top of the Rust `shoal-api` engine via
 [`flutter_rust_bridge`](https://cjycode.com/flutter_rust_bridge/). Android-first,
-with an **iOS** build (alpha) and Linux next; one UI codebase for all.
+with an **iOS** build (alpha) and a Linux run path; one UI codebase for all.
 
 ```
 ┌───────────────────────────────┐
@@ -64,18 +64,28 @@ workspace) and re-exports `ShoalApp` for the bridge to bind. See
 
 ## Status
 
-Scaffold: the Rust engine (`shoal-api`) is complete and tested; the Dart screens
-(onboarding, chats, thread, add-contact) and theme are in place and call the
-engine through `ShoalEngine`. Running `flutter_rust_bridge_codegen generate`
-fills in `lib/src/rust/` and the app builds. **State persists across restarts**:
-the engine exports its sessions, contacts, and history, and `ShoalEngine`
-(lib/engine.dart) saves that blob to local storage after every change and
-restores it on launch.
+The app is the shipped interface on top of `shoal-api`. Screens cover
+onboarding, chats, a conversation, contacts, search, notes, nodes, the lock
+screen, and settings. Design tokens live in `lib/design/`; the theme is a quiet
+ink ground, one teal accent, and hairlines. Running
+`flutter_rust_bridge_codegen generate` fills in `lib/src/rust/` and the app
+builds.
+
+**State persists across restarts**: the engine exports its sessions, contacts,
+and history, and `ShoalEngine` (`lib/engine.dart`) saves that blob encrypted
+at rest after every change and restores it on launch.
 
 **Zero-setup networking**: onboarding defaults to the anonymous mixnet — the app
 auto-discovers nodes from the built-in bootstrap list (`lib/config.dart`) and
 onion-routes sends, no relay to configure. Settings has an opt-in **node toggle**
-(on by default on desktop/Linux) so a device can also carry the network. An
+(on by default on desktop/Linux) so a device can also carry the network, plus
+anonymity levels, own-nodes-only routing, and a SOCKS5 / Tor chain. An
 "Advanced" sheet still allows a specific relay or offline mode.
 
-Push notifications, QR scanning, and message-status ticks are the next UI work.
+In a conversation the user can send text, photos, voice notes and files; react;
+edit or delete a message; set a disappearing timer; and lock the chat with its
+own password. Sent messages show sent · delivered · read ticks. Identities are
+shared by copyable code: a post-quantum share code is too large for a QR.
+
+Still open on the conversation screen: reply / quote, forward, and
+multi-select. QR scanning is deliberately out of scope.

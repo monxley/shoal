@@ -319,14 +319,37 @@ cost of periodically shipping a ~1 KB KEM ciphertext.
 
 ### 4.3 Application framing & delivery receipts (G1 preserved)
 
-Inside the ratchet plaintext, every payload carries a 1-byte **kind** and an
-8-byte **message id**: `Text`, `Delivered`, or `Read`. A text message is shown
-and, on receipt, the recipient auto-replies with a `Delivered` receipt over the
-same session; opening the chat sends a `Read` receipt. Receipts reference the
-original id, carry no content, and never trigger further receipts. Because they
-ride inside the Double Ratchet like any message, the relay and mixnet see only
-sealed envelopes — read state leaks nothing to the network, only to the two
-endpoints. The sender's UI shows `✓` sent · `✓✓` delivered · bright `✓✓` read.
+Inside the ratchet plaintext every payload is framed as
+`kind(1) ‖ id(8) ‖ ttl_secs(4) ‖ content`. The kind byte selects the meaning,
+the id matches a control to the message it refers to, and `ttl_secs` is the
+conversation's disappearing-message lifetime (0 = never). The kinds in use:
+
+| Kind | Name | Content |
+|---|---|---|
+| 0 | Text | UTF-8 message body |
+| 1 | Delivered | empty; references the original id |
+| 2 | Read | empty; references the original id |
+| 3 | Timer | empty; `ttl_secs` sets or clears the conversation timer |
+| 4 | Delete conversation | empty; asks the peer to drop this chat |
+| 5 | Edit | new UTF-8 text for the message with this id |
+| 6 | Delete one message | empty; asks the peer to delete this id |
+| 7 | Reaction | `target_id(8) ‖ emoji`; an empty emoji clears it |
+| 8 | Attachment meta | kind, size, chunk count, duration, name, MIME |
+| 9 | Attachment chunk | `att_id(8) ‖ index(4) ‖ data` |
+
+A text or attachment message is shown and, on receipt, the recipient
+auto-replies with a `Delivered` receipt over the same session; opening the chat
+sends a `Read` receipt. Receipts reference the original id, carry no content,
+and never trigger further receipts. Attachments larger than one Sphinx packet
+are split into chunks that each ride as their own framed message and are
+reassembled by index. Because every frame rides inside the Double Ratchet, the
+relay and mixnet see only sealed envelopes — read state, edits, reactions and
+attachment metadata leak nothing to the network, only to the two endpoints.
+The sender's UI shows `✓` sent · `✓✓` delivered · bright `✓✓` read.
+
+Reply / quote is the next framing addition: a target id on the text (and
+attachment) frame, so a reply can point at the message it answers without
+leaving the ratchet.
 
 ### 4.4 Group messaging (later)
 
@@ -489,6 +512,9 @@ know recipient Shoal ID (IK,V)
 | **Loopix mixing + cover traffic** | ✅ done | `shoal-net` |
 | **Live Ciphra blind-server relay** | ✅ done | `shoal-relay` (Ciphra `RemoteStorage`) |
 | **One-identity client API** | ✅ done | `shoal-client` |
+| **Networked mixnet, gossip directory, SURB receive** | ✅ done | `shoal-mix` |
+| **UI-facing engine** (contacts, history, attachments, vault) | ✅ done | `shoal-api` |
+| **Turnkey blind relay / full node** | ✅ done | `shoal-relay-server` |
 | Ed25519 / CryptoNote signable one-time keys | ⏳ optional/future | would extend `ciphra-crypto` (§2.5) |
 
 **Read of the table:** every *primitive* Shoal needs already existed in Ciphra
@@ -504,15 +530,19 @@ primitives. **All rows above are implemented and tested.**
 ```
 shoal/
 ├── crates/
-│   ├── shoal-crypto/     # zero-dep primitives (x25519, ml_kem, ml_dsa, aead, …)
-│   ├── shoal-identity/   # Shoal ID, keypairs, signing, stealth addressing (§2)
-│   ├── shoal-session/    # PQXDH handshake (§3) + ongoing-PQ Double Ratchet (§4)
-│   ├── shoal-mailbox/    # sealed-sender envelope + blind MailboxStore (§5)
-│   ├── shoal-net/        # Sphinx onion routing (LIONESS) + Loopix mixing (§6)
-│   ├── shoal-relay/      # CiphraStore: MailboxStore over a live Ciphra server
-│   └── shoal-client/     # ShoalClient — one identity, one API over all layers
-├── SHOAL_PROTOCOL.md     # this document
-└── docs/CRYPTO_MATH.md   # the exact mathematics
+│   ├── shoal-crypto/        # zero-dep primitives (x25519, ml_kem, ml_dsa, aead, …)
+│   ├── shoal-identity/      # Shoal ID, keypairs, signing, stealth addressing (§2)
+│   ├── shoal-session/       # PQXDH handshake (§3) + ongoing-PQ Double Ratchet (§4)
+│   ├── shoal-mailbox/       # sealed-sender envelope + blind MailboxStore (§5)
+│   ├── shoal-net/           # Sphinx onion routing (LIONESS) + Loopix mixing (§6)
+│   ├── shoal-relay/         # CiphraStore: MailboxStore over a live Ciphra server
+│   ├── shoal-relay-server/  # turnkey blind relay / full node (`--mix`)
+│   ├── shoal-mix/           # networked mix nodes, gossip directory, MixnetStore, SURB
+│   ├── shoal-client/        # ShoalClient — one identity, one API over all layers
+│   └── shoal-api/           # UI-facing engine: contacts, history, attachments, vault
+├── app/                     # Flutter UI over flutter_rust_bridge
+├── SHOAL_PROTOCOL.md        # this document
+└── docs/CRYPTO_MATH.md      # the exact mathematics
 ```
 
 `shoal-relay` depends on Ciphra's `ciphra-net` (`RemoteStorage`) to reach a live
@@ -534,9 +564,13 @@ blind server; everything else is self-contained zero-dependency Rust.
   traffic (§6.2). Delivers G7.
 - **Integration.** ✅ `shoal-client`: one identity, one messenger API over all
   layers.
+- **UI and app engine.** ✅ `shoal-api` + Flutter: contacts, history, receipts,
+  attachments, reactions, disappearing messages, per-chat lock, and the
+  device-hardening layer in §1.4.
 - **Remaining hardening.** ⏳ SPQR KEM-chunking to shrink the ratchet header
-  (§4.2), groups (§4.3), anti-Sybil toll (§2.4), and an external security audit
-  (blocker for any "secure" claim — same stance as Ciphra).
+  (§4.2), reply / quote framing (§4.3), groups (§4.4), anti-Sybil toll (§2.4),
+  a multi-node seed set, and an external security audit (blocker for any
+  "secure" claim — same stance as Ciphra).
 
 Each phase is independently tested and leaves Shoal in a working state.
 

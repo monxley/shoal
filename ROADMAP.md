@@ -6,33 +6,35 @@ table in the [README](README.md) and the protocol design in
 priority, see [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
 
 **Where the project stands:** all five protocol layers are implemented and
-tested (10 Rust crates, ~160 tests), with a Flutter app (Android-first) and
-turnkey node/APK deploy scripts. The foundation is strong. The gaps are in
-**message content** (text only), **infrastructure** (a single seed node), and
-**verification** (no working CI, no external audit). The roadmap is ordered to
-close those in that order of leverage.
+tested (10 Rust crates, 175 tests), with a Flutter app (Android-first), a
+signed v1.1.0 release, a self-hosted F-Droid repository, and turnkey
+node/APK deploy scripts. CI runs the Rust suite, the Flutter APK build, and
+an emulator install-and-launch check on every push. The remaining gaps are
+**chat UX** (reply / quote, forward, multi-select), **infrastructure** (a
+single seed node), and **verification** (no external audit). The roadmap is
+ordered to close those in that order of leverage.
 
 Status legend: 🔜 next · 📋 planned · 🔬 research / hard · ⏳ future
 
 ---
 
-## Horizon 1 — near-term UX (started / approved)
+## Horizon 1 — near-term UX
 
 | # | Item | Notes |
 |---|---|---|
-| 1.1 | 🔜 **Reply / quote, forward, multi-select + copy** | Baseline chat UX; approved before the cleanup detour |
-| 1.2 | 🔜 **Root / emulator detection** with a warning | Extends the "device compromised" model (§1.4) |
-| 1.3 | 📋 Per-chat password (lock an individual conversation) | Mirrors the notes password |
-| 1.4 | 📋 Edit / delete a **single** message for both sides | Control frames already exist (`MSG_DELETE`, receipts) |
-| 1.5 | 📋 Local chat search (history is already encrypted at rest) | On-device only |
+| 1.1 | 🔜 **Reply / quote, forward, multi-select + copy** | Baseline chat UX still missing from the conversation screen |
+| 1.2 | ✅ **Root / emulator detection** with a warning | Done — `device_integrity.dart`, banner on the chat list |
+| 1.3 | ✅ Per-chat password (lock an individual conversation) | Done — sealed history, messages buffer while locked |
+| 1.4 | ✅ Edit / delete a **single** message for both sides | Done — `MSG_EDIT` and `MSG_DELETE_ONE` |
+| 1.5 | ✅ Local chat search | Done — on-device search across contacts and history |
 
 ## Horizon 2 — foundation before a public release (**critical**)
 
 | # | Item | Why it blocks a real release |
 |---|---|---|
 | 2.1 | 📋 **2–3 independent relay/mix nodes** (not one seed IP) | Today a single node is a SPOF; mixing needs ≥2 nodes to give any anonymity |
-| 2.2 | 📋 **Fix CI** (GitHub Actions billing) | ~160 tests do not run automatically; every change merges unverified |
-| 2.3 | 📋 **Release-signed APK** with a fixed, held signing key | Debug-signed builds can't be upgraded over and can be trivially forged |
+| 2.2 | ✅ **CI** | Done — GitHub Actions runs `cargo test`, clippy, the APK build, and an emulator smoke test |
+| 2.3 | ✅ **Release-signed APK** with a fixed, held signing key | Done — every release since v1.0.0 is signed with the held key `ad4a315c…a7b66` |
 | 2.4 | ✅ **Constant-time ML-KEM decapsulation** (audit F-1) | Done — masked compare + byte-wise select on the FO reject path |
 | 2.5 | ⚠️ **Stronger password KDF** (audit F-2) | PBKDF2 raised to 600k (done); memory-hard **Argon2id** still to do |
 | 2.6 | ✅ `getrandom(2)`-based RNG (audit F-3) | Done — getrandom(2) with a cached `/dev/urandom` fallback |
@@ -40,7 +42,7 @@ Status legend: 🔜 next · 📋 planned · 🔬 research / hard · ⏳ future
 | 2.8 | 📋 Real BIP-39 wordlist | Replace the generated syllable list before it locks in old phrases |
 | 2.9 | ⏳ **External security audit** | Listed in the protocol as a release blocker. Until then: honestly "alpha" |
 
-## Horizon 3 — message content (biggest user-facing gap)
+## Horizon 3 — message content
 
 | # | Item | Difficulty |
 |---|---|---|
@@ -49,7 +51,7 @@ Status legend: 🔜 next · 📋 planned · 🔬 research / hard · ⏳ future
 | 3.3 | ✅ File attachments | Done — any file, sealed at rest, opens via the OS |
 | 3.4 | 📋 Typing / presence (opt-in, inside the ratchet) | Low — but a metadata trade-off, off by default |
 | 3.5 | ✅ Message reactions | Done — one emoji per side, synced both ways |
-| 3.6 | 📋 Reply-to / quoted messages | Low — a target id on the text frame |
+| 3.6 | 🔜 Reply-to / quoted messages | A target id on the text frame; ships with 1.1 |
 
 **On the attachment sub-protocol (3.1–3.3).** The mixnet carries fixed-size
 Sphinx payloads, so anything larger than one packet is split into chunks that
@@ -64,8 +66,8 @@ budget, since exceeding it would silently stop attachments routing.
 
 | # | Item | Notes |
 |---|---|---|
-| 4.1 | 📋 **F-Droid** | Needs a reproducible build, no proprietary blobs; depends on 2.3 |
-| 4.2 | 📋 **Linux desktop** | Flutter + FRB are ready; needs a build target. Desktops make the best 24/7 nodes |
+| 4.1 | ✅ **Own F-Droid repository** | Done — signed with the same key as the GitHub APKs. A listing on f-droid.org is a separate submission and is still open |
+| 4.2 | 📋 **Linux desktop** | The engine and UI can be run with `flutter run -d linux`; there is no packaged desktop release, and the UI is still a single column |
 | 4.3 | 🧪 **iOS** (alpha) | Buildable now via `deploy/build-ios.sh` (macOS + Xcode). Core + UI + Face ID work; background receive is degraded and screenshots can't be blocked — see the section below |
 | 4.4 | 📋 In-app APK update (no browser hop) | `REQUEST_INSTALL_PACKAGES` + FileProvider + downloader (noted in the updater) |
 
