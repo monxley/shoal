@@ -1,5 +1,7 @@
 <div align="center">
 
+<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
+
 <img src="docs/brand/lockup.png" alt="SHOAL — post-quantum private messenger" width="560">
 
 **An anonymous, end-to-end-encrypted, post-quantum messenger built on the
