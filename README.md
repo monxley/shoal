@@ -622,6 +622,132 @@ assert_eq!(unwrap_path(&mixes, packet).unwrap(), b"2 KiB cell");
 Ciphra's primitives. It does not design new cryptography. See
 [SHOAL_PROTOCOL.md §1](SHOAL_PROTOCOL.md).
 
+## Real-World Usage Examples
+
+`shoal-core` has no separate CLI. Save the program below as `crates/shoal-core/examples/readme_demo.rs` in a checkout and run it. The mix seeds are synthetic test seeds, and `203.0.113.10` / `203.0.113.11` are RFC 5737 documentation addresses.
+
+```sh
+cargo run --release -p shoal-core --example readme_demo
+```
+
+```rust
+use shoal_core::config::{failover, RelayConfig, RelayEndpoint};
+use shoal_core::loopix::{drop_cover, CellMix, CoverClient, LoopixConfig};
+use shoal_core::pq_sphinx::{unwrap_path, PqMix, PqPacket, CELL_LEN, PACKET_LEN};
+use shoal_core::relay::{mint_token, BlindRelay};
+use shoal_net::rng::ChaChaRng;
+
+fn main() {
+    // 1. PQ-Sphinx: seal a message into a fixed-size packet over 3 hops.
+    let mixes: Vec<_> = (0..3).map(|i| PqMix::from_seed(&[10 + i as u8; 32])).collect();
+    let path: Vec<_> = mixes.iter().map(|m| m.public_hop()).collect();
+    let packet = PqPacket::seal(&path, b"hello over 3 hops").unwrap();
+    println!("cell_len={CELL_LEN} packet_len={PACKET_LEN} wire_len={}", packet.to_bytes().len());
+    let mut pkt = packet;
+    for (i, mix) in mixes.iter().enumerate() {
+        match mix.process(&pkt).unwrap() {
+            shoal_core::PqProcessed::Forward { packet, .. } => {
+                println!("hop {i}: forward, wire_len={}", packet.to_bytes().len());
+                pkt = *packet;
+            }
+            shoal_core::PqProcessed::Deliver { payload } => {
+                println!("hop {i}: deliver {:?}", String::from_utf8_lossy(&payload));
+            }
+            shoal_core::PqProcessed::Drop => println!("hop {i}: drop"),
+        }
+    }
+
+    // 2. Loopix: cover cells share the wire size; mix delays are exponential.
+    let dummy = drop_cover(&path).unwrap().to_bytes();
+    let real = PqPacket::seal(&path, b"real cell").unwrap().to_bytes();
+    println!("real_len={} dummy_len={}", real.len(), dummy.len());
+    println!(
+        "dummy payload empty: {}",
+        unwrap_path(&mixes, PqPacket::from_bytes(&dummy).unwrap()).unwrap().is_empty()
+    );
+    let cfg = LoopixConfig::default();
+    let cover = CoverClient::new(cfg.clone());
+    let mut rng = ChaChaRng::from_seed([4u8; 32]);
+    let gaps: Vec<String> = (0..5).map(|_| format!("{:.2}", cover.next_gap_secs(&mut rng))).collect();
+    println!("cover gaps, s: {}", gaps.join(", "));
+    let mut mix = CellMix::new(cfg);
+    mix.enqueue(real, 0.0, &mut rng);
+    mix.enqueue(dummy, 0.0, &mut rng);
+    println!("released at t=0: {}, still queued: {}", mix.pop_due(0.0).len(), mix.len());
+    println!("released by t=60s: {}", mix.pop_due(60.0).len());
+
+    // 3. VOPRF anti-spam: mint, spend once, reject the replay.
+    let relay = BlindRelay::new(&[3u8; 32], RelayConfig::deterministic());
+    let public = relay.voprf_public();
+    let (token, _) = mint_token(|blinded| relay.evaluate_one(blinded), &public).unwrap();
+    let packet = PqPacket::seal(&[relay.public_hop()], b"spam-checked").unwrap();
+    println!("first submit: {:?}", relay.submit(&packet.to_bytes(), &token));
+    let delivered: Vec<String> = relay
+        .take_delivered()
+        .iter()
+        .map(|m| String::from_utf8_lossy(m).into_owned())
+        .collect();
+    println!("delivered: {delivered:?}");
+    println!("replay submit: {:?}", relay.submit(&packet.to_bytes(), &token));
+    println!("spent nullifiers: {}", relay.spent_count());
+
+    // 4. Multi-relay failover (RFC 5737 documentation addresses first).
+    let cfg = RelayConfig::default()
+        .with_failover(&["203.0.113.10:5077", "203.0.113.11:5077", "127.0.0.1:5077"]);
+    println!(
+        "ram_only={} disk_logs={} mean_delay_ms={}",
+        cfg.ram_only, cfg.disk_logs, cfg.mean_delay_ms
+    );
+    let live = BlindRelay::new(&[8u8; 32], RelayConfig::deterministic());
+    let public = live.voprf_public();
+    let mut tried = Vec::new();
+    let token = failover(&cfg.failover, |ep: &RelayEndpoint| {
+        tried.push(ep.addr.clone());
+        if ep.addr != "127.0.0.1:5077" {
+            Err("unreachable")
+        } else {
+            mint_token(|b| live.evaluate_one(b), &public)
+                .map(|(t, _)| t)
+                .ok_or("mint failed")
+        }
+    })
+    .unwrap();
+    println!("tried: {}", tried.join(" -> "));
+    let packet = PqPacket::seal(&[live.public_hop()], b"via failover").unwrap();
+    live.submit(&packet.to_bytes(), &token).unwrap();
+    println!("delivered: {:?}", String::from_utf8_lossy(&live.take_delivered()[0]));
+}
+```
+
+Output of that run:
+
+```text
+cell_len=2048 packet_len=5456 wire_len=5456
+hop 0: forward, wire_len=5456
+hop 1: forward, wire_len=5456
+hop 2: deliver "hello over 3 hops"
+real_len=5456 dummy_len=5456
+dummy payload empty: true
+cover gaps, s: 5.80, 5.62, 1.71, 5.65, 27.77
+released at t=0: 0, still queued: 2
+released by t=60s: 2
+first submit: Ok(())
+delivered: ["spam-checked"]
+replay submit: Err(DoubleSpend)
+spent nullifiers: 1
+ram_only=true disk_logs=false mean_delay_ms=2000
+tried: 203.0.113.10:5077 -> 203.0.113.11:5077 -> 127.0.0.1:5077
+delivered: "via failover"
+```
+
+What the four parts show:
+
+1. **PQ-Sphinx 2 KiB cell.** The payload rides in a 2048-byte cell; the full packet is 5456 bytes at every hop, and the last hop delivers the original bytes.
+2. **Loopix cover shaping.** A drop-cover dummy has the same wire length as a real cell and is discarded at the exit (empty payload). Cover gaps are Poisson with the default mean of 5 s, and the mix holds packets for an exponential delay (default mean 2 s), so nothing is released at the instant it arrives.
+3. **VOPRF anti-spam.** The client mints a single-use token blindly; the first `submit` is accepted, and replaying the same token returns `Err(DoubleSpend)`. The relay keeps one spent nullifier.
+4. **Multi-relay failover.** `RelayConfig::with_failover` keeps an ordered list. `failover` tries each endpoint in order and uses the first one that answers. The configuration stays RAM-only with disk logs refused.
+
+
 ## License
 
 [Apache-2.0](LICENSE)
