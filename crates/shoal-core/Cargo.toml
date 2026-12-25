@@ -1,0 +1,11 @@
+[package]
+name = "shoal-core"
+description = "Shoal protocol core: PQ-Sphinx 2 KiB cells, Loopix shaping, VOPRF anti-spam, RAM-only relay config — the UniFFI/WASM-ready boundary"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+shoal-crypto = { path = "../shoal-crypto" }
+shoal-net = { path = "../shoal-net" }

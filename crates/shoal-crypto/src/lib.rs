@@ -23,6 +23,7 @@
 //! | [`rand`] | OS CSPRNG | — | key generation |
 
 pub mod aead;
+pub mod blake3;
 pub mod chacha20;
 pub mod hmac;
 pub mod keccak;
@@ -31,13 +32,18 @@ pub mod ml_kem;
 pub mod mnemonic;
 pub mod poly1305;
 pub mod rand;
+pub mod ristretto255;
 pub mod sha256;
+pub mod sha512;
+pub mod voprf;
 pub mod x25519;
-pub(crate) mod zeroize;
+pub mod zeroize;
 
 pub use hmac::{hkdf_expand, hkdf_extract, hmac_sha256, pbkdf2_sha256, MAC_LEN};
 pub use rand::fill_random;
 pub use sha256::{sha256, Sha256};
+pub use sha512::{sha512, Sha512};
+pub use zeroize::secure_zero;
 
 /// Constant-time byte-slice equality. Runs in time dependent only on the
 /// (public) length, never on where the bytes differ — use this instead of `==`

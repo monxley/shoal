@@ -15,6 +15,7 @@ members = [
     "crates/shoal-relay-server",
     "crates/shoal-mix",
     "crates/shoal-api",
+    "crates/shoal-core",
 ]
 
 [workspace.package]

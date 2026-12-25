@@ -48,6 +48,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shoal-core"
+version = "0.0.0"
+dependencies = [
+ "shoal-crypto",
+ "shoal-net",
+]
+
+[[package]]
 name = "shoal-crypto"
 version = "0.0.0"
 

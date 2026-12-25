@@ -103,7 +103,10 @@ the hood: identity & stealth addressing, the post-quantum session core (PQXDH
 handshake + Double Ratchet), ML-DSA-65 prekey-bundle signing (authenticity), an
 ongoing post-quantum ratchet, blind store-and-forward delivery with sealed-sender
 envelopes, **Sphinx onion routing** with a non-malleable **LIONESS** payload, and
-**Loopix** mixing + cover traffic. `ShoalClient` ties them into one messenger API,
+**Loopix** mixing + cover traffic. A standalone **`shoal-core`** upgrade adds
+**PQ-Sphinx** (hybrid X25519 + ML-KEM-768, BLAKE3, uniform 2 KiB cells),
+Loopix shaping on the client and the blind relay, and unlinkable
+**Ristretto255 VOPRF** anti-spam tokens. `ShoalClient` ties them into one messenger API,
 and it runs over a **live Ciphra blind server** (`shoal-relay`). `shoal-api`
 wraps it into a UI-facing engine (identity, contacts, chat history), and a
 **Flutter app** (`app/`) drives that engine over `flutter_rust_bridge` —
@@ -192,7 +195,10 @@ Shoal/
 └── crates/
     ├── shoal-crypto/        # zero-dep primitives, RFC/FIPS test-vector verified
     │   └── src/             #   x25519 · ml_kem · ml_dsa · aead(chacha20+poly1305)
-    │                        #   keccak · sha256 · hmac/hkdf · rand
+    │                        #   keccak · sha256 · sha512 · blake3 · ristretto255
+    │                        #   voprf (RFC 9497) · hmac/hkdf · rand
+    ├── shoal-core/          # PQ-Sphinx 2 KiB cells, Loopix shaping, VOPRF relay
+    │   └── src/             #   pq_sphinx · loopix · relay · config (UniFFI/WASM)
     ├── shoal-identity/      # Phase 0 — Layer 1
     │   └── src/             #   identity.rs (keys, signing, Shoal ID) · stealth.rs
     ├── shoal-session/       # Phases 1–1.6 — Layers 2–3
@@ -284,6 +290,10 @@ dependency) for the live blind-server client — still nothing from crates.io.
 | — | Edit / delete a single message; per-chat password; local search | ✅ implemented |
 | — | Reply / quote, forward, multi-select and copy | ✅ implemented |
 | — | Root / emulator warning; anonymity levels (hops + cover cadence) | ✅ implemented |
+| — | PQ-Sphinx 2 KiB cells (X25519 + ML-KEM-768 + BLAKE3) | ✅ implemented |
+| — | Loopix cover traffic + mix delay on client and blind relay | ✅ implemented |
+| — | Ristretto255 VOPRF anti-spam tokens (mint / spend / double-spend) | ✅ implemented |
+| — | `shoal-core` crate boundary + RAM-only relay config and failover | ✅ implemented |
 | — | Own F-Droid repository, signed with the same key as the GitHub APKs | ✅ implemented |
 
 All five protocol layers have a working, tested implementation with a
@@ -567,10 +577,42 @@ messages show **sent · delivered · read** ticks. See
 | Conversation | Post-quantum Double Ratchet | forward & post-compromise secrecy |
 | Delivery | Ciphra blind server + sealed sender | sender anonymity, no plaintext |
 | Network | Sphinx onion routing → Loopix mixnet | traffic-analysis resistance |
+| PQ-Sphinx | Hybrid X25519 + ML-KEM-768, BLAKE3, 2 KiB cells | post-quantum onion layers, uniform packets |
+| Anti-spam | Ristretto255 VOPRF (RFC 9497) + spent nullifiers | rate-limit without accounts or IP tracking |
 
 Every cryptographic *primitive* Shoal needs (ChaCha20-Poly1305, X25519,
-ML-KEM-768, ML-DSA-65, HKDF/HMAC/SHA-3) already exists and is test-vector-verified
-in Ciphra. Shoal is protocol-assembly on top of that core.
+ML-KEM-768, ML-DSA-65, HKDF/HMAC/SHA-3, BLAKE3, ristretto255, SHA-512) is
+implemented from the primary specifications and test-vector-verified in
+`shoal-crypto`. Shoal is protocol-assembly on top of that core.
+
+### PQ-Sphinx, Loopix shaping, and VOPRF anti-spam
+
+`shoal-core` is the binding-ready boundary for the post-quantum mixnet upgrade:
+
+- **PQ-Sphinx.** Each hop derives a hybrid key from X25519 and ML-KEM-768.
+  BLAKE3 is the KDF, stream cipher, and MAC. The payload is a uniform
+  **2048-byte cell**; dummy cover cells use the same wire size. A multi-hop
+  ML-KEM-768 ciphertext is 1088 bytes, so the fixed packet is the hybrid
+  header plus that 2 KiB cell — every hop still sees one identical length,
+  and peels exactly one layer.
+- **Loopix.** Clients emit Poisson drop-cover cells. Relays hold each packet
+  for an independent exponential delay (default mean 2 s, inside 1..3 s).
+  Deterministic unit tests set the mean delay to 0 ms.
+- **VOPRF anti-spam.** A client mints a single-use token with a blind
+  Ristretto255 VOPRF (RFC 9497) and a batch DLEQ proof. The relay stores
+  spent nullifiers in a RAM-only set per epoch. There are no accounts, no
+  IP tracking, and mint is unlinkable from spend.
+- **RAM-only relay config.** Secrets are zeroized on drop, disk logs are
+  refused, and clients fail over across an ordered relay list.
+
+```rust
+use shoal_core::{unwrap_path, PqMix, PqPacket};
+
+let mixes: Vec<_> = (0..3).map(|i| PqMix::from_seed(&[i + 1; 32])).collect();
+let path: Vec<_> = mixes.iter().map(|m| m.public_hop()).collect();
+let packet = PqPacket::seal(&path, b"2 KiB cell").unwrap();
+assert_eq!(unwrap_path(&mixes, packet).unwrap(), b"2 KiB cell");
+```
 
 ## Guiding rule
 

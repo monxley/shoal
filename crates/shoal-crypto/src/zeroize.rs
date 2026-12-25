@@ -12,7 +12,7 @@ use core::sync::atomic::{compiler_fence, Ordering};
 
 /// Overwrite `buf` with zeros using volatile writes the optimizer may
 /// not elide, then a fence so the writes are not reordered past it.
-pub(crate) fn secure_zero(buf: &mut [u8]) {
+pub fn secure_zero(buf: &mut [u8]) {
     for byte in buf.iter_mut() {
         // SAFETY: `byte` is a valid, aligned, writable `u8`.
         unsafe { core::ptr::write_volatile(byte, 0) };
