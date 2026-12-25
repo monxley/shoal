@@ -17,12 +17,16 @@
 //! to defeat a first-connection MITM. Delete the file only if you intend to
 //! rotate the relay's identity (every pinning client must re-pin).
 
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use ciphra_crypto::ServerIdentity;
 use ciphra_net::{serve, SharedStorage};
@@ -249,6 +253,7 @@ fn start_mix_node(
 fn load_or_create_mix_key(data_dir: &str) -> Result<[u8; 32], String> {
     let path = Path::new(data_dir).join(MIX_KEY_FILE);
     if path.exists() {
+        restrict_secret_key_permissions(&path)?;
         std::fs::read(&path)
             .map_err(|e| e.to_string())?
             .try_into()
@@ -256,7 +261,7 @@ fn load_or_create_mix_key(data_dir: &str) -> Result<[u8; 32], String> {
     } else {
         let mut seed = [0u8; 32];
         shoal_crypto::fill_random(&mut seed);
-        std::fs::write(&path, seed).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_secret_key(&path, &seed)?;
         Ok(seed)
     }
 }
@@ -267,18 +272,88 @@ fn load_or_create_mix_key(data_dir: &str) -> Result<[u8; 32], String> {
 fn load_or_create_identity(data_dir: &str) -> Result<([u8; 32], [u8; 32]), String> {
     let path = Path::new(data_dir).join(IDENTITY_FILE);
     let secret: [u8; 32] = if path.exists() {
+        restrict_secret_key_permissions(&path)?;
         std::fs::read(&path)
             .map_err(|e| e.to_string())?
             .try_into()
             .map_err(|_| format!("{IDENTITY_FILE} is not a 32-byte key"))?
     } else {
         let secret = ServerIdentity::generate().secret_bytes();
-        std::fs::write(&path, secret)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_secret_key(&path, &secret)?;
         secret
     };
     let public = ServerIdentity::from_secret(secret).public;
     Ok((secret, public))
+}
+
+/// Write a secret key atomically: sibling temp file, fsync, then rename.
+/// On Unix the file is created `0600` so other local users cannot read it.
+fn write_secret_key(path: &Path, secret: &[u8]) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("cannot write {}: path has no file name", path.display()))?;
+    let mut nonce = [0u8; 8];
+    shoal_crypto::fill_random(&mut nonce);
+    let tmp_path = dir.join(format!(
+        ".{}.{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id(),
+        u64::from_le_bytes(nonce)
+    ));
+
+    if let Err(e) = write_secret_key_tmp(&tmp_path, secret) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
+
+    restrict_secret_key_permissions(path)
+}
+
+fn write_secret_key_tmp(tmp_path: &Path, secret: &[u8]) -> Result<(), std::io::Error> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(tmp_path)?;
+    file.write_all(secret)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Existing key files may have inherited the process umask (`0644`). Tighten
+/// them to owner-only on Unix so a later start does not leave the secret
+/// world-readable.
+fn restrict_secret_key_permissions(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let meta =
+            std::fs::metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            eprintln!(
+                "warning: {} has permissions {mode:04o}; tightening to 0600",
+                path.display()
+            );
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("cannot set permissions on {}: {e}", path.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -314,4 +389,76 @@ Without --mix it is a blind mailbox only. With --mix the same process is a full
 node: it stores sealed envelopes it cannot read AND forwards onion traffic +
 serves the gossiped directory, so clients auto-discover the network from it."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_data_dir() -> PathBuf {
+        let mut rand = [0u8; 8];
+        shoal_crypto::fill_random(&mut rand);
+        let dir =
+            std::env::temp_dir().join(format!("shoal-relay-key-{}", u64::from_le_bytes(rand)));
+        std::fs::create_dir_all(&dir).expect("create temp data dir");
+        dir
+    }
+
+    #[cfg(unix)]
+    fn unix_mode(path: &Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("stat key file")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newly_created_key_files_are_mode_0600() {
+        let dir = temp_data_dir();
+        let dir_str = dir.to_str().expect("utf-8 temp path");
+
+        load_or_create_mix_key(dir_str).expect("create mix key");
+        load_or_create_identity(dir_str).expect("create relay key");
+
+        assert_eq!(unix_mode(&dir.join(MIX_KEY_FILE)), 0o600);
+        assert_eq!(unix_mode(&dir.join(IDENTITY_FILE)), 0o600);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overly_permissive_existing_key_files_are_tightened() {
+        let dir = temp_data_dir();
+        let dir_str = dir.to_str().expect("utf-8 temp path");
+        let mix_path = dir.join(MIX_KEY_FILE);
+        let relay_path = dir.join(IDENTITY_FILE);
+
+        let mix_seed = [0x11u8; 32];
+        let relay_seed = [0x22u8; 32];
+        std::fs::write(&mix_path, mix_seed).expect("write mix key");
+        std::fs::write(&relay_path, relay_seed).expect("write relay key");
+        std::fs::set_permissions(&mix_path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod mix key");
+        std::fs::set_permissions(&relay_path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod relay key");
+        assert_eq!(unix_mode(&mix_path), 0o644);
+        assert_eq!(unix_mode(&relay_path), 0o644);
+
+        let loaded_mix = load_or_create_mix_key(dir_str).expect("load mix key");
+        let (loaded_relay, _) = load_or_create_identity(dir_str).expect("load relay key");
+
+        assert_eq!(loaded_mix, mix_seed);
+        assert_eq!(loaded_relay, relay_seed);
+        assert_eq!(unix_mode(&mix_path), 0o600);
+        assert_eq!(unix_mode(&relay_path), 0o600);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
