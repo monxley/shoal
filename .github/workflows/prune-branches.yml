@@ -1,0 +1,126 @@
+name: prune-branches
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete verified merged branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          branches=(
+          "brand/scales-and-icons|649ec4e6eae468bb773b886629964110943dcf05"
+          "brand/shoal-design-system|759c4071eab19e51d97aaa757572c82faa380e35"
+          "chat-search|ea167acf1eae7651bf2558ccf1fd55a3fd229d1a"
+          "claude/aegis-android-net-permissions-k4912g|74d159b28d69ec329473e42d349be32055396969"
+          "claude/aegis-anon-receive-vps-k4912g|7f47968b0d5885c9caaeaf7dd752a16dbff4b544"
+          "claude/aegis-any-node-hops-k4912g|2cf0680ab133a432b47032386506d20484cf22c1"
+          "claude/aegis-apk-codegen-fix-k4912g|4602814ea70797574ef603abef7e4f2ba1b97481"
+          "claude/aegis-apk-rootless-k4912g|699201f8ef994e5d7985006824544cf688554849"
+          "claude/aegis-app-anon-receive-k4912g|7b8a40a54a66c04cd77cb91ba8d58c273bbab9eb"
+          "claude/aegis-app-k4912g|f8074d3566e6c483bd78a13040795f039d6d78da"
+          "claude/aegis-app-password-k4912g|31825226fb5bac5b93bb30019cb992ce3529fdf8"
+          "claude/aegis-build-apk-script-k4912g|634410889d898c43b94d0d16663dbeb8407d37e3"
+          "claude/aegis-ci-apk-k4912g|570831921defb07ac7b1c38dfb4e080a88ffa27e"
+          "claude/aegis-ciphra-reconnect-k4912g|daf611aba2052f3c8215135839ecc53de480a4f0"
+          "claude/aegis-ciphra-relay-k4912g|b4a6570002d3cd339eaeeb712d5576856d35f532"
+          "claude/aegis-ciphra-socket-timeout-k4912g|a38fc926bb9fbd020fb5f728e58a12b5965913d2"
+          "claude/aegis-client-k4912g|c98e33237299848e868a8e536f62faa816cfc853"
+          "claude/aegis-cover-traffic-k4912g|76d4040f425a63ca14e95a01a100f898fa66cff1"
+          "claude/aegis-delivery-receipts-k4912g|8e4e7351c09636b45f3756350969fb4d41898b9d"
+          "claude/aegis-demo-k4912g|16f3773f2416861bbd0a29eac65c6a72de67167e"
+          "claude/aegis-deploy-always-fresh-k4912g|cdcde56204f0eed6b34c8478f85f5ba8ffe75509"
+          "claude/aegis-disappearing-messages-k4912g|3d3c613ee9d3aeb01f6d4dd18dc9ef5602411491"
+          "claude/aegis-discovery-node-k4912g|f68a4acb848dbbf087c7860e80a80b2cae0158c9"
+          "claude/aegis-flutter-build-fix-k4912g|92c7dbb2e8aff25d88c4fe4534afbb5b931f2e06"
+          "claude/aegis-frb-init-guard-k4912g|b043615f7d81f90e9e4519d60f41f1e5bbd5cb39"
+          "claude/aegis-frb-mod-wire-k4912g|cb32ad7c02c326ee4aeab03b9f9f9ae5b7622310"
+          "claude/aegis-install-robust-k4912g|8376388f286ae289d7ccb1a03c6aedec38823d39"
+          "claude/aegis-install-toolchain-fix-k4912g|2413cfd57f0ec2871c0ab6934c43cddfbe4a3103"
+          "claude/aegis-lioness-k4912g|141dfcfce2c918430cb78b311b9f7d401a820e8a"
+          "claude/aegis-log-delivery-failure-k4912g|06fb8970b9d289cce3ec205ab2c3f737095e0595"
+          "claude/aegis-loopix-k4912g|aadff92e9e0bacc81381a0a0c91ae2908f8d205a"
+          "claude/aegis-mailbox-k4912g|59573223ad51db0d04f588088cd5360f08fd8e3d"
+          "claude/aegis-mailbox-selfclean-k4912g|e30ff46c774362d05df32407da84143ee3e5c908"
+          "claude/aegis-message-delivery-k4912g|804f5fbefbbf421cb49e07e45fb013cb1cf801cb"
+          "claude/aegis-mixnet-k4912g|c4543ee3057367baeb1e343e13fdad63fb2de1f6"
+          "claude/aegis-msg-padding-k4912g|dac1fdc1664b5b157b6b7fe4e68cdc11524f925c"
+          "claude/aegis-net-k4912g|344a07ab2184fdd2d8a399632b37f9abf2daaf60"
+          "claude/aegis-net-selftest-k4912g|56899eee638d5d5905644b1516cb3359956dfc3d"
+          "claude/aegis-net-timeouts-k4912g|51eb57da320aad4c387453330fbea39042ea7945"
+          "claude/aegis-node-browser-k4912g|e8305a737be047020798549f542936dc91d5a77e"
+          "claude/aegis-node-mode-verify-k4912g|0447f64e5e77d5afb5acf63391f50f9a396e4bda"
+          "claude/aegis-node-redeploy-restart-k4912g|a3158a4f83e09a9c87f742e5b3b1eb896771cb25"
+          "claude/aegis-node-self-bootstrap-deadlock-k4912g|0de1215a68b77ff805f5a9d825b6776d6bd28866"
+          "claude/aegis-notifications-k4912g|c8f618a9ff46cc40ad953cfff084079d8252e916"
+          "claude/aegis-persistence-k4912g|e8e50770bf915e7554484090664ae119b1e72d54"
+          "claude/aegis-pow-admission-k4912g|e9e24e9d905e86ffd1cb37c95e539778a1eef695"
+          "claude/aegis-pq-ratchet-k4912g|28271a5d180edaa9406104fc7240af39448c826e"
+          "claude/aegis-profile-share-k4912g|3473184bb08db58fb68d0f0899d4940836ad85d3"
+          "claude/aegis-readme-features-k4912g|7afe8c91888b8ac5a9ae421ac8e385650a86b83d"
+          "claude/aegis-readme-refresh-k4912g|eb58432e94e29551a0a846436376f7741918a01b"
+          "claude/aegis-recovery-phrase-k4912g|cfc919c3dce76ab3f5330e13f46a7ed65d7c2395"
+          "claude/aegis-relay-server-k4912g|6e27159624e3fb40b33e82a325be48ee06a8d791"
+          "claude/aegis-reset-identity-k4912g|dfb9a621e05ce96dd7da7a7bda44fbbd53f21ac2"
+          "claude/aegis-safety-numbers-k4912g|636832c1dfbd26b9ec93c0ee95096a118409ef8b"
+          "claude/aegis-seed-node-k4912g|337825ecf078a804bc55f26ca8e9eed9a57c4405"
+          "claude/aegis-selftest-layers-k4912g|f92bdb83d4fdd436ab877b28c71bf35b03c0c1f5"
+          "claude/aegis-sharding-deploy-k4912g|cb5e85c7cd2df712676c010daccc724a9dcb2ae4"
+          "claude/aegis-splash-boot-fix-k4912g|4735fcbbc8de5d26d5d17560c9e968eb5237f32b"
+          "claude/aegis-surb-bootstrap-k4912g|c532e326ada873fe80962339d900fdf4bfc64821"
+          "claude/aegis-timestamp-bigint-fix-k4912g|a325a4f50a7f9a26cc578c13e07d871231a18423"
+          "claude/aegis-ui-polish-k4912g|c9270ab73dfbfc313b7d87e0cbbbf2f42770726f"
+          "cleanup/aegis-remnants|8d458d74cc9a38397c7c159298d68aaf5f59e7de"
+          "cursor/chat-hardening-ab4a|7bdc09685da4d1e7509822d8a47094ae9e6b2f09"
+          "cursor/chat-reply-forward-ab4a|d4e4c430439a60b29783be6645784e7a3c330c0f"
+          "cursor/docs-sync-architecture-ab4a|ed8f1278ac3ed8b3ecc2ff1938b412625b9cb396"
+          "cursor/pq-sphinx-loopix-voprf-576d|b7abc6ceb72b0c6e91005b44b2f6de6c6872c443"
+          "cursor/relay-key-0600-ci-perms-dc2d|20558a80d15c41684d87ef60ef924fcbf9cf8919"
+          "deploy/placeholder-guard|debace8100237ed8b94b34f5d6e1e77ed41089b0"
+          "device-integrity|b2eefb6b40260409624a4a5c4fd544b0054c3c8e"
+          "docs/refresh-screenshots|93e0078b2730f7f0bc61a8ed9547be94f19e3d79"
+          "feat/anonymity-levels|9db745ab8384c260daca632de091cff3a8ca4ab7"
+          "feat/contacts-settings-connection|268020c2c101b0e07900dfe3346931a0425a81a8"
+          "feat/living-scale-field|d4788552bd1021e6979847d3ba4b81c0a9ad8b65"
+          "feat/rich-messaging|ef3a3f93e9af83a24f398b06706f6741f7b9db15"
+          "feat/site-living-field|92747363814f2adc8dbc24d1678e5c825cae8ac5"
+          "fix/const-amber-cell|11183e86994cfdea311f67b0f19780e676b11015"
+          "msg-edit-delete|f88ae5ffa3e40c5f2951f221e7da93725aa6cf6e"
+          "per-chat-password|d5e11687ac949a8546fb0422c229420401276a2c"
+          "readme-brand|5a9f1540fb252dec01213100cd4dc44fa980d507"
+          "rename/shoal|d6ace40f11e158fc65209635e6d790bf0aed85ff"
+          "revert-97-claude/aegis-message-delivery-k4912g|166a856d568883ce78bf8207c025a793c8deef06"
+          "security-hardening|950a1ca5f7000618c2fca8cfc675cfc337004f37"
+          "ui-aurora-settings|38d3889ebf059ffd638a4e03be1b14f674e11ffb"
+          "ui-polish-followup|d62b63edbcc037250c5cd2b59e7a0c70dfc4d90c"
+          "ui-unlock-animation|62ae7b24b66a553fea6972a641beec17f8f98a66"
+          )
+          fail=0
+          for entry in "${branches[@]}"; do
+            b="${entry%%|*}"
+            expected="${entry##*|}"
+            if [ "$b" = "main" ]; then continue; fi
+            current="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${b}" --jq .object.sha 2>/dev/null || true)"
+            if [ -z "$current" ]; then
+              echo "MISSING $b"
+              continue
+            fi
+            if [ "$current" != "$expected" ]; then
+              echo "SKIP $b tip moved: $current != $expected"
+              continue
+            fi
+            if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${b}"; then
+              echo "DELETED $b"
+            else
+              echo "FAILED $b"
+              fail=1
+            fi
+          done
+          exit "$fail"
